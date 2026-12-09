@@ -72,8 +72,3 @@ Preferencias del usuario: `~/.local/share/linux-command-center/preferences.json`
   `update_preview`, `execute_in_terminal` y `open_scanner`).
 - Mantener un solo archivo `.py` salvo que se decida lo contrario (el instalador copia solo ese).
 - Tras cambios relevantes, actualizar `LEEME.md` y avisar de que hay que volver a ejecutar `./instalar.sh`.
-
-## Detalles conocidos
-
-- El comentario de cabecera ("No ejecuta comandos") está desfasado: la app sí ejecuta tras confirmar.
-- El comentario del escáner menciona `escaner_puertos.py`, que no existe en este proyecto.

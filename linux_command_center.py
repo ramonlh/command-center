@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Linux Command Center - biblioteca gráfica local de comandos Linux.
-# No ejecuta comandos: únicamente los explica, construye y copia.
+# Explica, construye y copia comandos; los ejecuta en un terminal tras confirmar
+# (las consultas seguras se ejecutan sin preguntar, ver needs_confirmation).
 
 import json
 import shlex
@@ -574,7 +575,7 @@ COMMANDS.sort(key=lambda c: c["cat"])
 CATEGORIES = ["Todas"] + sorted({c["cat"] for c in COMMANDS})
 
 # =====================================================================
-# Escáner de puertos (también disponible como escaner_puertos.py)
+# Escáner de puertos integrado
 # =====================================================================
 
 APP_TITLE = "Escáner de puertos"
