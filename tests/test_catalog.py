@@ -163,6 +163,20 @@ class PrefsTest(unittest.TestCase):
             self.assertFalse((Path(d) / "preferences.json.tmp").exists())
 
 
+class AITest(unittest.TestCase):
+    def test_prompt_lists_every_catalog_name(self):
+        names = [c["name"] for c in lcc.COMMANDS]
+        prompt = lcc.ai_system_prompt(names)
+        for name in names:
+            self.assertIn(name, prompt)
+
+    def test_schema_and_risks_match(self):
+        self.assertEqual(set(lcc.AI_SCHEMA["properties"]["riesgo"]["enum"]), set(lcc.AI_RISK_TEXT))
+        self.assertEqual(set(lcc.AI_RISK_TEXT), set(lcc.AI_RISK_FG))
+        self.assertIn("ai", lcc.LEVELS)
+        self.assertEqual(lcc.risk_level({"ai": True, "task": True, "risk": "Consulta"}), "ai")
+
+
 class ParsersTest(unittest.TestCase):
     def test_parse_ports(self):
         self.assertEqual(sorted(lcc.parse_ports("22,80-82")), [22, 80, 81, 82])

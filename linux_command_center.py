@@ -811,6 +811,7 @@ LEVELS = {
     "write": dict(label="Modifica / escribe",  fg="#b3261e"),  # rojo
     "gui":   dict(label="Programa gráfico",    fg="#1565c0"),  # azul
     "task":  dict(label="Tarea",               fg="#7b1fa2"),  # morado
+    "ai":    dict(label="Sugerencia de IA",    fg="#00838f"),  # turquesa
 }
 MISSING_FG = "#9aa3ad"  # gris: programa no instalado
 
@@ -833,6 +834,67 @@ TEXT_SCALES = [("small", "A−", 0.9), ("normal", "A", 1.0), ("large", "A+", 1.2
 NAMED_FONTS = ("TkDefaultFont", "TkTextFont", "TkFixedFont", "TkHeadingFont",
                "TkMenuFont", "TkCaptionFont", "TkSmallCaptionFont", "TkIconFont",
                "TkTooltipFont")
+
+# =====================================================================
+# Asistente de IA: usa la orden `claude` (Claude Code) ya instalada y con la
+# sesión del usuario. Solo propone comandos; nunca los ejecuta por su cuenta.
+# =====================================================================
+AI_MODEL = "claude-opus-5-5"
+AI_TIMEOUT = 120  # segundos
+AI_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "comando": {"type": "string"},
+        "explicacion": {"type": "string"},
+        "riesgo": {"type": "string", "enum": ["consulta", "modifica", "peligroso"]},
+        "alternativas": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"comando": {"type": "string"},
+                           "explicacion": {"type": "string"},
+                           "riesgo": {"type": "string",
+                                      "enum": ["consulta", "modifica", "peligroso"]}},
+            "required": ["comando", "explicacion", "riesgo"]}},
+        "catalogo": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["comando", "explicacion", "riesgo", "alternativas", "catalogo"],
+}
+AI_RISK_TEXT = {"consulta": "Consulta", "modifica": "Modifica el sistema",
+                "peligroso": "Peligroso: puede borrar o romper algo"}
+AI_RISK_FG = {"consulta": LEVELS["read"]["fg"], "modifica": LEVELS["mixed"]["fg"],
+              "peligroso": LEVELS["write"]["fg"]}
+
+
+def os_description():
+    try:
+        for line in Path("/etc/os-release").read_text().splitlines():
+            if line.startswith("PRETTY_NAME="):
+                return line.split("=", 1)[1].strip('"')
+    except OSError:
+        pass
+    return "Linux"
+
+
+def ai_system_prompt(catalog_names):
+    return f"""Eres el asistente de «Linux Command Center», una aplicación que ayuda a usar el terminal.
+El usuario describe en español lo que quiere hacer y tú propones el comando de terminal que lo hace.
+
+Sistema: {os_description()}, escritorio {os.environ.get("XDG_CURRENT_DESKTOP", "desconocido")}, shell bash.
+El usuario puede ser principiante.
+
+Cómo responder:
+- «comando»: una sola línea lista para pegar en bash (puede usar tuberías o &&). Si hace falta algo que
+  escriba el usuario (un archivo, una IP...), usa un ejemplo realista y dilo en la explicación.
+  Si la petición no se resuelve con un comando, deja «comando» vacío y explica por qué.
+- «explicacion»: en español sencillo, qué hace y qué significa cada parte importante. Breve.
+- «riesgo»: «consulta» si solo muestra información; «modifica» si cambia archivos, paquetes o
+  configuración; «peligroso» si puede borrar datos o dejar el sistema sin arrancar. Ante la duda, el
+  nivel más alto.
+- Prefiere la opción más segura: primero la que solo consulta, y para borrar, modos que pregunten
+  (-i) o simulen (--dry-run). Usa sudo solo cuando sea imprescindible.
+- «alternativas»: de 0 a 3 formas distintas de hacerlo (por ejemplo, sin sudo o con un programa gráfico).
+- «catalogo»: nombres EXACTOS de esta lista que estén relacionados (como mucho 4; vacía si ninguno):
+  {", ".join(catalog_names)}"""
+
 
 MAX_OUTPUT = 512 * 1024  # bytes finales del registro que se muestran
 _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]"      # CSI (colores, cursor)
@@ -902,6 +964,8 @@ def risk_level(item, kind=True):
     """Nivel para el color. Con kind=False se ignora si es programa gráfico o
     tarea y se devuelve solo el alcance (read/mixed/write) según su campo risk;
     es lo que usa la política de confirmación."""
+    if kind and item.get("ai"):
+        return "ai"
     if kind and item.get("task"):
         return "task"
     if kind and item.get("gui"):
@@ -1416,6 +1480,8 @@ class App:
         self.root.bind("<Control-minus>", lambda e: self.step_text_scale(-1))
         self.root.bind("<Control-KP_Subtract>", lambda e: self.step_text_scale(-1))
         self.root.bind("<Control-p>", lambda e: self.open_scanner())
+        self.root.bind("<Control-i>", lambda e: self.open_ai())
+        self.ai_win = None
 
     def F(self, family, size, weight="normal"):
         """Fuente con nombre que crece o encoge con el tamaño de texto elegido."""
@@ -1527,6 +1593,10 @@ class App:
         style.configure("Run.TButton", font=self.F("Sans", 11, "bold"), padding=(12, 5),
                         foreground="white", background="#2e7d32",
                         bordercolor="#1b5e20", lightcolor="#43a047", darkcolor="#1b5e20")
+        style.configure("AI.TButton", font=self.F("Sans", 10, "bold"), padding=(10, 3),
+                        foreground="white", background="#00838f",
+                        bordercolor="#006064", lightcolor="#26a69a", darkcolor="#006064")
+        style.map("AI.TButton", background=[("pressed", "#006064"), ("active", "#00959f")])
         style.map("Run.TButton",
                   background=[("disabled", "#c8cdd3"), ("pressed", "#1b5e20"), ("active", "#388e3c")],
                   foreground=[("disabled", "#7d8691")])
@@ -1544,6 +1614,8 @@ class App:
         category_box.bind("<<ComboboxSelected>>", lambda e: self.refresh_list())
         ttk.Checkbutton(searchbar, text="★ Favoritos", variable=self.only_favs,
                         command=self.refresh_list).pack(side="left", padx=4)
+        ttk.Button(searchbar, text="🤖 Preguntar a la IA", style="AI.TButton",
+                   command=self.open_ai, cursor="hand2").pack(side="right")
 
         filters = ttk.Frame(self.root, padding=(6, 0, 6, 5))
         filters.pack(fill="x")
@@ -1751,12 +1823,15 @@ class App:
         self.params_text.delete("1.0", "end")
         self.params_text.insert("1.0", item["params"])
         self.params_text.configure(state="disabled")
-        kids = KIDS.get(item["name"], "")
+        self.root.after_idle(self.fit_params)
+        kids = KIDS.get(item["name"], "") or item.get("kids", "")
         self.kids_label.configure(text=kids)
-        risk_text = f"Tarea · {item['risk']}" if item.get("task") else item["risk"]
+        risk_text = (f"IA · {item['risk']}" if item.get("ai") else
+                     f"Tarea · {item['risk']}" if item.get("task") else item["risk"])
         self.risk_label.configure(text=risk_text, bg=LEVELS[risk_level(item)]["fg"])
         is_fav = item["name"] in self.prefs.get("favorites", [])
-        self.fav_button.configure(text="★" if is_fav else "☆", state="normal")
+        self.fav_button.configure(text="★" if is_fav else "☆",
+                                  state="disabled" if item.get("ai") else "normal")
         b = item.get("builder", {})
         actions = b.get("actions", [""])
         self.action_box.configure(values=actions)
@@ -1770,6 +1845,14 @@ class App:
         self.update_browse_buttons(item)
         self.exec_button.configure(text="▶ Abrir" if item.get("gui") else "▶ Ejecutar")
         self.update_preview()
+
+    def fit_params(self):
+        """El recuadro de parámetros crece con el texto (de 2 a 8 líneas)."""
+        self.params_text.update_idletasks()
+        lines = self.params_text.count("1.0", "end", "displaylines")
+        lines = lines[0] if isinstance(lines, tuple) else (lines or 2)
+        self.params_text.configure(height=min(max(lines, 2), 8))
+        self.fit_panel()
 
     def update_target_label(self, label):
         self.current_hint = label
@@ -1981,6 +2064,8 @@ class App:
         escrito por el usuario pueda cambiar su efecto: redirecciones, tuberías,
         encadenado de comandos, sustitución de órdenes, sudo añadido a mano u
         opciones peligrosas (p. ej. find -delete, date -s)."""
+        if self.current.get("ai"):
+            return True  # lo propuesto por la IA siempre se confirma
         if risk_level(self.current, kind=False) != "read":
             return True
         user_text = f"{self.target.get()} {self.extra.get()}"
@@ -2292,6 +2377,218 @@ read -r _
     def clear_output(self):
         self.stop_capture()
         self.set_output("", "")
+
+    # ----- Asistente de IA -----
+    def open_ai(self):
+        """Ventana «Preguntar a la IA». Si ya está abierta, la trae delante."""
+        if self.ai_win and self.ai_win.winfo_exists():
+            self.ai_win.deiconify()
+            self.ai_win.lift()
+            self.ai_entry.focus_set()
+            return "break"
+        win = self.ai_win = tk.Toplevel(self.root)
+        win.title("Preguntar a la IA · Linux Command Center")
+        win.geometry("720x620")
+        win.configure(bg="#f2f4f7")
+        self.ai_job = None
+        top = ttk.Frame(win, padding=(10, 10, 10, 4))
+        top.pack(fill="x")
+        ttk.Label(top, text="¿Qué quieres hacer? Descríbelo con tus palabras:",
+                  font=self.F("Sans", 11, "bold")).pack(anchor="w")
+        row = ttk.Frame(top)
+        row.pack(fill="x", pady=(4, 0))
+        self.ai_question = tk.StringVar(value=self.search.get().strip())
+        self.ai_entry = ttk.Entry(row, textvariable=self.ai_question, font=self.F("Sans", 11))
+        self.ai_entry.pack(side="left", fill="x", expand=True, ipady=3)
+        self.ai_entry.bind("<Return>", lambda e: self.ask_ai())
+        self.ai_entry.bind("<KP_Enter>", lambda e: self.ask_ai())
+        self.ai_button = ttk.Button(row, text="Preguntar", style="AI.TButton",
+                                    command=self.ask_ai, cursor="hand2")
+        self.ai_button.pack(side="left", padx=(6, 0))
+        self.ai_status = tk.Label(top, text="Ejemplos: «ver qué ocupa más en el disco», "
+                                  "«saber la temperatura del procesador», «buscar un texto en mis documentos».",
+                                  font=self.F("Sans", 9), fg="#5b6775", bg="#f2f4f7",
+                                  anchor="w", justify="left")
+        self.ai_status.pack(fill="x", pady=(4, 0))
+        box = ttk.Frame(win, padding=(10, 4, 10, 10))
+        box.pack(fill="both", expand=True)
+        self.ai_text = tk.Text(box, wrap="word", relief="flat", bg="white", padx=10, pady=8,
+                               font=self.F("Sans", 11), cursor="arrow")
+        bar = ttk.Scrollbar(box, orient="vertical", command=self.ai_text.yview)
+        self.ai_text.configure(yscrollcommand=bar.set, state="disabled")
+        bar.pack(side="right", fill="y")
+        self.ai_text.pack(side="left", fill="both", expand=True)
+        t = self.ai_text
+        t.tag_configure("h", font=self.F("Sans", 11, "bold"), foreground="#00838f",
+                        spacing1=10, spacing3=4)
+        t.tag_configure("cmd", font=self.F("Monospace", 11, "bold"), background="#e7f2e9",
+                        lmargin1=8, lmargin2=8, rmargin=8, spacing1=4, spacing3=4)
+        t.tag_configure("small", font=self.F("Sans", 9), foreground="#5b6775")
+        for key, fg in AI_RISK_FG.items():
+            t.tag_configure(key, foreground=fg, font=self.F("Sans", 9, "bold"))
+        tk.Label(win, text="La IA puede equivocarse: revisa siempre el comando. "
+                 "Nada se ejecuta hasta que pulses ▶ Ejecutar y lo confirmes.",
+                 font=self.F("Sans", 8), fg="#8b3b20", bg="#f2f4f7").pack(pady=(0, 6))
+        win.protocol("WM_DELETE_WINDOW", self.close_ai)
+        self.ai_entry.focus_set()
+        self.ai_entry.icursor("end")
+        if not shutil.which("claude"):
+            self.ai_show_message("No se encuentra la orden «claude» (Claude Code).\n\n"
+                                 "Instálala y entra con tu cuenta para usar el asistente.")
+            self.ai_button.configure(state="disabled")
+        return "break"
+
+    def close_ai(self):
+        job = self.ai_job
+        if job and job["proc"] and job["proc"].poll() is None:
+            job["proc"].kill()
+        self.ai_job = None
+        self.ai_win.destroy()
+        self.ai_win = None
+
+    def ai_show_message(self, text):
+        t = self.ai_text
+        t.configure(state="normal")
+        t.delete("1.0", "end")
+        t.insert("end", text)
+        t.configure(state="disabled")
+
+    def ask_ai(self):
+        question = self.ai_question.get().strip()
+        if not question or (self.ai_job and self.ai_job.get("result") is None):
+            return
+        names = [c["name"] for c in COMMANDS]
+        args = ["claude", "-p", question, "--model", AI_MODEL,
+                "--system-prompt", ai_system_prompt(names),
+                "--output-format", "json", "--json-schema", json.dumps(AI_SCHEMA),
+                # Sin herramientas ni configuración extra: solo contesta, no actúa,
+                # y la consulta es pequeña (rápida y gasta poco del plan).
+                "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
+                "--setting-sources", "", "--exclude-dynamic-system-prompt-sections",
+                "--no-session-persistence"]
+        job = self.ai_job = dict(question=question, result=None, proc=None, start=time.time())
+
+        def worker():
+            try:
+                job["proc"] = subprocess.Popen(args, cwd=self.tmpdir, stdin=subprocess.DEVNULL,
+                                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                               text=True)
+                out, err = job["proc"].communicate(timeout=AI_TIMEOUT)
+                job["result"] = (job["proc"].returncode, out, err)
+            except subprocess.TimeoutExpired:
+                job["proc"].kill()
+                job["result"] = (None, "", "La IA ha tardado demasiado en responder.")
+            except OSError as exc:
+                job["result"] = (None, "", str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+        self.ai_button.configure(state="disabled")
+        self.ai_show_message("")
+        self.ai_poll(job)
+
+    def ai_poll(self, job):
+        if job is not self.ai_job or not self.ai_win:
+            return  # ventana cerrada o pregunta sustituida
+        if job["result"] is None:
+            secs = int(time.time() - job["start"])
+            self.ai_status.configure(text=f"⏳ Pensando… {secs} s", fg="#b86e00")
+            self.root.after(250, lambda: self.ai_poll(job))
+            return
+        self.ai_button.configure(state="normal")
+        code, out, err = job["result"]
+        try:
+            data = json.loads(out)
+        except (ValueError, TypeError):
+            data = None
+        answer = data.get("structured_output") if isinstance(data, dict) else None
+        if not answer:
+            detail = (data or {}).get("result") if isinstance(data, dict) else None
+            msg = detail or (err or out or "Sin respuesta").strip()[-600:]
+            if "login" in msg.lower():
+                msg += "\n\nAbre un terminal, ejecuta «claude» y entra con tu cuenta (/login)."
+            self.ai_status.configure(text="✘ No se ha podido obtener respuesta", fg="#c62828")
+            self.ai_show_message(msg)
+            return
+        secs = time.time() - job["start"]
+        self.ai_status.configure(text=f"✔ Respuesta en {secs:.0f} s", fg="#2e7d32")
+        self.ai_render(job["question"], answer)
+
+    def ai_render(self, question, answer):
+        t = self.ai_text
+        t.configure(state="normal")
+        t.delete("1.0", "end")
+
+        def suggestion(title, item):
+            cmd = (item.get("comando") or "").strip()
+            risk = item.get("riesgo", "modifica")
+            risk = risk if risk in AI_RISK_TEXT else "modifica"
+            t.insert("end", title + "  ", "h")
+            if cmd:
+                t.insert("end", f"● {AI_RISK_TEXT[risk]}", (risk,))
+                t.insert("end", "\n")
+                t.insert("end", cmd + "\n", "cmd")
+            else:
+                t.insert("end", "\n")
+            t.insert("end", (item.get("explicacion") or "").strip() + "\n")
+            if cmd:
+                bar = tk.Frame(t, bg="white")
+                ttk.Button(bar, text="▶ Usar este comando", style="Run.TButton",
+                           command=lambda: self.use_ai_command(question, cmd, item, risk)
+                           ).pack(side="left")
+                ttk.Button(bar, text="Copiar", command=lambda: self.ai_copy(cmd)
+                           ).pack(side="left", padx=6)
+                t.window_create("end", window=bar)
+                t.insert("end", "\n")
+
+        suggestion("Comando propuesto", answer)
+        for n, alt in enumerate(answer.get("alternativas") or [], 1):
+            suggestion(f"Alternativa {n}", alt)
+        by_name = {c["name"]: c for c in COMMANDS}
+        related = [by_name[n] for n in answer.get("catalogo") or [] if n in by_name]
+        if related:
+            t.insert("end", "En la biblioteca\n", "h")
+            bar = tk.Frame(t, bg="white")
+            for item in related[:6]:
+                ttk.Button(bar, text=item["name"],
+                           command=lambda it=item: self.open_from_ai(it)).pack(side="left", padx=(0, 4))
+            t.window_create("end", window=bar)
+            t.insert("end", "\n")
+        t.configure(state="disabled")
+        t.yview_moveto(0)
+
+    def ai_copy(self, text):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self.root.update()
+        self.ai_status.configure(text="📋 Comando copiado", fg="#1565c0")
+
+    def use_ai_command(self, question, cmd, item, risk):
+        """Lleva la sugerencia a la ventana principal como ficha propia
+        (turquesa). Se ejecuta con el mismo botón y siempre pide confirmación."""
+        sug = dict(cat="Asistente de IA", name="sugerencia de la IA", ai=True, task=True,
+                   needs={}, summary=question, params=(item.get("explicacion") or "").strip(),
+                   example=cmd, risk=AI_RISK_TEXT[risk], script=cmd,
+                   kids="Este comando lo ha propuesto la IA. Léelo antes de ejecutarlo: "
+                        "la IA a veces se equivoca.",
+                   builder=dict(actions=[""], target="", default=""))
+        self.listbox.selection_clear(0, "end")
+        self.show_item(sug)
+        self.root.lift()
+        self.exec_button.focus_set()
+
+    def open_from_ai(self, item):
+        self.search.set("")
+        self.category.set("Todas")
+        self.level_filter.set("all")
+        self.only_favs.set(False)
+        self.refresh_list()
+        if item in self.filtered:
+            i = self.filtered.index(item)
+            self.listbox.selection_clear(0, "end")
+            self.listbox.selection_set(i)
+            self.listbox.see(i)
+        self.show_item(item)
+        self.root.lift()
 
     def open_scanner(self, autostart=False):
         """Abre el escáner de puertos con los datos del constructor si el

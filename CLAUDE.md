@@ -78,6 +78,19 @@ pisen. Las listas (`favorites`, `recent`) se releen del disco antes de modificar
    y el espacio que sobra se lo queda «Resultado», que es el único widget con `expand=True`. Llamar a
    `fit_panel()` si cambia la altura del contenido (lo hace `show_preview`).
 
+## Asistente de IA
+
+- Botón «🤖 Preguntar a la IA» / Ctrl+I → `open_ai()`. Lanza la CLI `claude -p` (Claude Code, con la sesión
+  del usuario; el usuario eligió esto en lugar de la API con clave) en un hilo, con `cwd=self.tmpdir`.
+- Opciones que mantienen la consulta pequeña (unos 1 100 tokens frente a 29 000) y sin capacidad de actuar: `--tools ""
+  --strict-mcp-config --disable-slash-commands --setting-sources "" --exclude-dynamic-system-prompt-sections
+  --no-session-persistence`. No usar `--bare`, porque no lee el inicio de sesión OAuth. `--setting-sources ""`
+  ignora el modelo configurado, así que el modelo se fija con `--model` (`AI_MODEL`).
+- Respuesta estructurada con `--json-schema` (`AI_SCHEMA`) → `structured_output`: comando, explicación,
+  riesgo, alternativas y catálogo (nombres de `COMMANDS` relacionados).
+- `use_ai_command()` crea una ficha temporal `ai=True, task=True` (nivel `ai`, turquesa): se ejecuta
+  como una tarea, **siempre pide confirmación** (`needs_confirmation`) y no admite favoritos.
+
 ## Fuentes y tamaño de texto
 
 - No usar tuplas `font=("Sans", 9)`: usar `font=self.F("Sans", 9[, "bold"])`, que crea una fuente con
