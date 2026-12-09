@@ -138,6 +138,31 @@ class ProcessTreeTest(unittest.TestCase):
                                  "Z" not in Path(f"/proc/{pid}/stat").read_text().split()[2])
 
 
+class PrefsTest(unittest.TestCase):
+    """Dos ventanas abiertas no deben borrarse las preferencias entre sí."""
+    def test_two_windows_keep_each_others_prefs(self):
+        import tempfile
+        from unittest import mock
+
+        class Win:  # solo lo que usan load_prefs/save_prefs
+            load_prefs = lcc.App.load_prefs
+            save_prefs = lcc.App.save_prefs
+
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(lcc, "DATA_DIR", Path(d)), \
+                mock.patch.object(lcc, "DATA_FILE", Path(d) / "preferences.json"):
+            a, b = Win(), Win()
+            a.prefs, b.prefs = a.load_prefs(), b.load_prefs()   # ambas abiertas
+            a.prefs["text_scale"] = "large"
+            a.save_prefs("text_scale")                          # A cambia el tamaño
+            b.prefs["show_terminal"] = False
+            b.save_prefs("show_terminal")                       # B guarda otra cosa
+            saved = Win().load_prefs()
+            self.assertEqual(saved.get("text_scale"), "large")
+            self.assertIs(saved.get("show_terminal"), False)
+            self.assertFalse((Path(d) / "preferences.json.tmp").exists())
+
+
 class ParsersTest(unittest.TestCase):
     def test_parse_ports(self):
         self.assertEqual(sorted(lcc.parse_ports("22,80-82")), [22, 80, 81, 82])

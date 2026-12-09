@@ -26,7 +26,10 @@ python3 -m py_compile linux_command_center.py   # comprobación rápida de sinta
 ```
 
 Requisitos: `python3-tk`; `zenity` opcional (diálogo de archivos nativo, con respaldo en `filedialog`).
-Preferencias del usuario: `~/.local/share/linux-command-center/preferences.json` (`favorites`, `recent`).
+Preferencias del usuario: `~/.local/share/linux-command-center/preferences.json` (`favorites`, `recent`,
+`show_terminal`, `text_scale`, `last_dir`). Guardar siempre con `self.save_prefs("clave", ...)`: solo
+escribe esas claves sobre lo que haya en disco (escritura atómica), para que varias ventanas abiertas no se
+pisen. Las listas (`favorites`, `recent`) se releen del disco antes de modificarlas.
 
 ## Estructura de `linux_command_center.py`
 

@@ -1432,7 +1432,7 @@ class App:
         ttk.Style().configure("Treeview", rowheight=round(22 * factor))
         if save:
             self.prefs["text_scale"] = self.text_scale.get()
-            self.save_prefs()
+            self.save_prefs("text_scale")
         if hasattr(self, "fit_panel"):
             self.fit_panel()
 
@@ -1489,17 +1489,30 @@ class App:
 
     def load_prefs(self):
         try:
-            return json.loads(DATA_FILE.read_text())
+            prefs = json.loads(DATA_FILE.read_text())
+            if isinstance(prefs, dict):
+                return prefs
         except Exception:
-            return {"favorites": [], "recent": []}
+            pass
+        return {"favorites": [], "recent": []}
 
     def save_show_terminal(self):
         self.prefs["show_terminal"] = self.show_terminal.get()
-        self.save_prefs()
+        self.save_prefs("show_terminal")
 
-    def save_prefs(self):
+    def save_prefs(self, *keys):
+        """Guarda solo las claves indicadas sobre lo que ya hay en disco. Así,
+        si hay varias ventanas abiertas (o una versión anterior), ninguna borra
+        las preferencias que ha cambiado otra, como el tamaño de letra."""
+        disk = self.load_prefs()
+        for key in keys:
+            disk[key] = self.prefs[key]
         DATA_DIR.mkdir(parents=True, exist_ok=True)
-        DATA_FILE.write_text(json.dumps(self.prefs, indent=2, ensure_ascii=False))
+        tmp = DATA_FILE.with_name(DATA_FILE.name + ".tmp")
+        tmp.write_text(json.dumps(disk, indent=2, ensure_ascii=False))
+        os.replace(tmp, DATA_FILE)  # escritura atómica: nunca queda a medias
+        self.prefs.clear()
+        self.prefs.update(disk)
 
     def build_ui(self):
         style = ttk.Style()
@@ -1816,7 +1829,7 @@ class App:
             return
 
         self.prefs["last_dir"] = path if os.path.isdir(path) else os.path.dirname(path)
-        self.save_prefs()
+        self.save_prefs("last_dir")
 
         b = self.current.get("builder", {})
         if b.get("raw"):
@@ -1935,13 +1948,15 @@ class App:
     def toggle_favorite(self):
         if not self.current:
             return
-        favs = self.prefs.setdefault("favorites", [])
+        # Se parte de lo guardado por si otra ventana ha cambiado los favoritos.
+        favs = self.load_prefs().get("favorites", [])
+        self.prefs["favorites"] = favs
         name = self.current["name"]
         if name in favs:
             favs.remove(name)
         else:
             favs.append(name)
-        self.save_prefs()
+        self.save_prefs("favorites")
         self.refresh_list()
 
     def copy_command(self):
@@ -1953,12 +1968,7 @@ class App:
         self.root.clipboard_clear()
         self.root.clipboard_append(command)
         self.root.update()
-        recent = self.prefs.setdefault("recent", [])
-        if command in recent:
-            recent.remove(command)
-        recent.insert(0, command)
-        self.prefs["recent"] = recent[:30]
-        self.save_prefs()
+        self.add_recent(command)
         messagebox.showinfo(APP_NAME, "Comando copiado al portapapeles.\nNo se ha ejecutado.")
 
     # Opciones que convierten un comando de consulta en uno que escribe o ejecuta.
@@ -1997,12 +2007,12 @@ class App:
         return "break"
 
     def add_recent(self, command):
-        recent = self.prefs.setdefault("recent", [])
+        recent = self.load_prefs().get("recent", [])
         if command in recent:
             recent.remove(command)
         recent.insert(0, command)
         self.prefs["recent"] = recent[:30]
-        self.save_prefs()
+        self.save_prefs("recent")
 
     def launch_gui(self, command):
         """Abre un programa gráfico sin terminal y sin shell (sin confirmación)."""
