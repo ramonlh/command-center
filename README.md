@@ -42,11 +42,21 @@ Written in Python 3 with Tkinter, as a **single file with no external dependenci
   common ports or custom lists.
 - **AI assistant** (Ctrl+I, optional): describe what you want to do in plain words. The assistant suggests a
   command, explains it, rates its risk, offers alternatives and links to related entries in the library.
+  - **Use this command** (*Usar este comando*) opens the matching library entry with its option and
+    argument already filled in. Anything that is not a plain library command, such as a pipeline, goes to an
+    editable box instead. Either way the command is not changed.
   - You can **edit the suggestion** before running it, or save it as a **custom task**.
+  - **🤖 Interpret** (*Interpretar*) sends a command's output to the AI. It explains what the output
+    means, points out any problems and suggests next steps. The output is sent to Claude, so avoid using it
+    on output that contains secrets.
   - It uses the [Claude Code](https://claude.com/claude-code) CLI (`claude -p`) with your own login. The
     CLI runs with every tool disabled, so the AI can only answer; it can never run anything itself.
-- **Custom tasks**: save your own commands or scripts with a name, category, description and risk level.
+- **Custom tasks**: turn any library command, with the options and argument you have set, into your own task
+  with one click (**💾 Save task**, *Guardar tarea*), or write one from scratch (**+ New task**,
+  *Nueva tarea*). Each task has its own name, category, description and risk level.
   You can edit or delete them later, and mark them as favorites.
+- **Windows equivalents** (optional): the **🪟 Windows** checkbox adds a column with the closest Windows command
+  (cmd or PowerShell) or program next to each Linux command. The setting is remembered.
 - **Comfort features**:
   - three text sizes (A− / A / A+, or Ctrl + / Ctrl −);
   - copy all or part of the output;

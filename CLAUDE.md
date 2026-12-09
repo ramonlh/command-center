@@ -30,7 +30,7 @@ python3 -m py_compile linux_command_center.py   # comprobación rápida de sinta
 
 Requisitos: `python3-tk`; `zenity` opcional (diálogo de archivos nativo, con respaldo en `filedialog`).
 Preferencias del usuario: `~/.local/share/linux-command-center/preferences.json` (`favorites`, `recent`,
-`show_terminal`, `text_scale`, `last_dir`, `geometry`, `zoomed`). `restore_geometry()` / `on_close()`
+`show_terminal`, `text_scale`, `last_dir`, `geometry`, `zoomed`, `show_windows`). `restore_geometry()` / `on_close()`
 (WM_DELETE_WINDOW) guardan y recuperan tamaño y posición de la ventana principal. Guardar siempre con `self.save_prefs("clave", ...)`: solo
 escribe esas claves sobre lo que haya en disco (escritura atómica), para que varias ventanas abiertas no se
 pisen. Las listas (`favorites`, `recent`) se releen del disco antes de modificarlas.
@@ -48,7 +48,15 @@ pisen. Las listas (`favorites`, `recent`) se releen del disco antes de modificar
      no se entrecomilla: varios argumentos), `sudo=True` (antepone sudo),
      `target_prefix` (p. ej. `-C` en `git -C <dir> status`).
      `quiet_errors=True` añade `2>/dev/null` al final (du, find: avisos de «Permiso denegado»).
-   - La lista se ordena por categoría al cargar; las categorías salen de los valores de `cat`.
+   - La lista se ordena al cargar por categoría y, dentro de cada una, alfabéticamente (`catalog_key`,
+     `sort_text`: sin mayúsculas ni tildes); el orden de las entradas en el código no importa.
+     Las categorías salen de los valores de `cat`. Si se ven varias, `refresh_list` pone un encabezado por
+     categoría: `self.rows[i]` es la ficha de la línea `i` del Listbox o `None` (encabezado, que
+     `select_command` salta). Usar `self.rows` (no `self.filtered`) para convertir líneas en fichas.
+   - **`WINDOWS`** (tras `KIDS`): equivalente en Windows por `name` (cmd/PowerShell o programa). Opcional; sin
+     entrada se muestra «—». Lo usa la casilla «🪟 Windows» (`show_windows` en prefs, `toggle_windows`): columna
+     alineada en el Listbox (letra de ancho fijo) y línea «En Windows» en la ficha. Al cambiarla se mueve el
+     divisor (`self.panes.sashpos`), porque el Panedwindow no se ajusta solo.
    - **`KIDS`** (justo después): explicación sencilla para 12-15 años, una por `name`. Obligatoria
      para cada comando nuevo (lo comprueba el test). Se muestra en el recuadro amarillo «Explicado fácil».
    - **`TASKS`** (categoría «Tareas», color morado): `task=True`, `script` (bash, puede tener varias
@@ -97,11 +105,21 @@ pisen. Las listas (`favorites`, `recent`) se releen del disco antes de modificar
   ignora el modelo configurado, así que el modelo se fija con `--model` (`AI_MODEL` = Haiku 5.5, elegido por el usuario tras compararlo con Opus).
 - Respuesta estructurada con `--json-schema` (`AI_SCHEMA`) → `structured_output`: comando, explicación,
   riesgo, alternativas y catálogo (nombres de `COMMANDS` relacionados).
-- `use_ai_command()` crea una ficha temporal `ai=True, task=True` (nivel `ai`, turquesa): se ejecuta
+- `use_ai_command()` primero prueba `match_catalog(cmd)`: busca la ficha del catálogo (base más larga) y reparte
+  el resto en acción/argumento/extra; solo vale si `build_command(...)` (la misma función que usa `update_preview`)
+  da exactamente las mismas palabras (`_command_words`: shlex, `~` expandido, sin `2>/dev/null` final; con
+  `| & ; < > ( )`, `` ` `` o `$(` devuelve None). Así abre la ficha con los campos rellenos sin cambiar la orden.
+- Si no encaja, `use_ai_command()` crea una ficha temporal `ai=True, task=True` (nivel `ai`, turquesa): se ejecuta
   como una tarea, pide confirmación según `needs_confirmation` y no admite favoritos.
   Su vista previa es **editable** (`show_preview` la deja en `normal`; `on_preview_edit` copia lo escrito a
   `item["script"]`/`example`). `execute_in_terminal` lee siempre el texto de la vista previa, así que la
   confirmación se decide sobre el comando ya editado.
+
+- Botón **🤖 Interpretar** (en «Resultado», `interpret_output`): manda el texto de «Resultado» (máx.
+  `AI_OUTPUT_LIMIT` caracteres: principio y final) con `ai_interpret_prompt()` y `AI_INTERPRET_SCHEMA`
+  (resumen, importante, problemas, siguientes) y lo pinta `ai_render_interpretation` en la ventana de la IA.
+  Ambas consultas usan `start_ai_job(prompt, system_prompt, schema, render)`; `ai_suggestion()` pinta cada
+  comando sugerido con sus botones.
 
 ## Instalar lo que falta y tareas propias
 
@@ -115,7 +133,9 @@ pisen. Las listas (`favorites`, `recent`) se releen del disco antes de modificar
 - **Tareas propias**: prefs `user_tasks` (lista de dicts: name, cat, summary, params, kids, risk, script).
   `user_task_item()` las convierte en fichas `task=True, user=True` (color de tarea, etiqueta «Mi tarea»);
   `apply_user_tasks()` las mete en `COMMANDS` al arrancar y tras guardar, y actualiza el combo de categorías
-  (`category_names()`). Se crean con «💾 Guardar como tarea» (respuesta de la IA o ficha turquesa) y se editan
+  (`category_names()`). Se crean con «💾 Guardar como tarea» (respuesta de la IA o cualquier ficha que no sea
+  `gui` ni `internal`: `task_from_item()` toma la orden de la vista previa, o el `script` con `@ARG@` si es una
+  tarea incluida) o con «+ Nueva tarea» (`new_task`, encima de la lista), y se editan
   o borran con «✎ Editar» (`open_task_editor`, valida con `bash -n`; `store_user_task` renombra/quita favoritos).
   `needs_confirmation` les aplica `command_may_write()` igual que a la IA. `risk` ∈ `TASK_RISKS`.
 

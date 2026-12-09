@@ -9,6 +9,7 @@ import re
 import shlex
 import os
 import tempfile
+import unicodedata
 import shutil
 import subprocess
 import csv
@@ -761,6 +762,59 @@ KIDS = {
     "permiso puertos serie": "Te da permiso para usar las placas Arduino o ESP32 sin ser administrador. Después hay que cerrar sesión.",
 }
 
+# Equivalente en Windows (cmd o PowerShell; para los programas gráficos, el de
+# Windows). Se ve en la columna opcional «🪟 Windows». Si no hay equivalente
+# razonable, el comando no está aquí y la columna muestra «—».
+WINDOWS = {
+    # Archivos y directorios
+    "cp": "copy / xcopy", "diff": "fc", "du": "dir /s", "find": "dir /s /b", "ln": "mklink",
+    "ls": "dir", "mkdir": "mkdir", "mv": "move / ren", "rm": "del / rmdir /s",
+    "rsync": "robocopy", "sha256sum": "certutil -hashfile ARCHIVO SHA256", "stat": "Get-Item",
+    "unzip": "tar -xf / Expand-Archive", "wc": "Measure-Object", "zip": "Compress-Archive",
+    # Desarrollo
+    "cmake": "cmake", "git": "git", "make": "nmake",
+    # Discos y almacenamiento
+    "blkid": "Get-Volume", "findmnt": "mountvol", "lsblk": "Get-Disk / Get-Partition",
+    "mount": "mountvol", "smartctl": "Get-PhysicalDisk",
+    # Hardware y puertos serie
+    "dmesg": "eventvwr", "groups": "whoami /groups", "lspci": "Get-PnpDevice",
+    "lsusb": "Get-PnpDevice -Class USB", "picocom": "PuTTY (conexión Serial)",
+    "puertos serie": "mode", "date": "Get-Date",
+    # Logs y utilidades
+    "grep": "findstr", "tail": "Get-Content -Tail 20", "tar": "tar",
+    # Procesos y rendimiento
+    "htop": "taskmgr", "kill": "taskkill /PID", "pgrep": "tasklist | findstr", "ps": "tasklist",
+    "top": "taskmgr",
+    # Programas gráficos
+    "anydesk": "AnyDesk", "cinnamon-settings": "start ms-settings:", "firefox": "firefox",
+    "freecad": "FreeCAD", "gnome-calculator": "calc", "gnome-disks": "diskmgmt.msc",
+    "gnome-screenshot": "snippingtool", "gnome-system-monitor": "taskmgr",
+    "gnome-terminal": "wt (Windows Terminal)", "gparted": "diskmgmt.msc",
+    "mintinstall": "Microsoft Store / winget", "mintupdate": "start ms-settings:windowsupdate",
+    "nemo": "explorer", "nm-connection-editor": "ncpa.cpl", "qtcreator": "Qt Creator",
+    "timeshift": "rstrui (Restaurar sistema)", "xdg-open": "start", "xed": "notepad",
+    # Programas y paquetes
+    "apt": "winget", "apt list": "winget upgrade", "dpkg": "winget list",
+    # Redes y WiFi
+    "curl": "curl", "escáner de puertos": "Test-NetConnection -Port", "host": "nslookup",
+    "ip": "ipconfig", "ip route": "route print", "nc": "Test-NetConnection -Port",
+    "nmcli": "netsh wlan", "ping": "ping", "ss": "netstat -ano", "traceroute": "tracert",
+    # Seguridad y acceso remoto
+    "chmod": "icacls", "chown": "takeown / icacls /setowner", "scp": "scp", "ssh": "ssh",
+    "sudo": "runas / Ejecutar como administrador", "tailscale": "tailscale",
+    # Servicios
+    "systemctl": "sc / Get-Service", "systemctl list-units": "Get-Service",
+    # Sistema y diagnóstico
+    "df": "Get-PSDrive -PSProvider FileSystem", "free": "systeminfo", "hostnamectl": "systeminfo",
+    "inxi": "msinfo32", "journalctl": "Get-WinEvent", "lsb_release": "winver", "uname": "ver",
+    "uptime": "systeminfo",
+    # Tareas
+    "actualizar todo": "winget upgrade --all", "copia de carpeta": "Compress-Archive",
+    "diagnóstico de red": "ipconfig /all + ping", "errores del sistema": "eventvwr",
+    "informe del sistema": "systeminfo", "ip ↔ mac": "arp -a", "limpiar sistema": "cleanmgr",
+    "procesos que más gastan": "taskmgr", "revisar puertos serie": "mode",
+}
+
 # Selector de archivos/carpetas para los comandos que reciben rutas.
 # kinds: botones que se muestran ("file", "dir").
 # append: añade la ruta al texto existente (comandos con varios argumentos,
@@ -871,6 +925,19 @@ AI_RISK_FG = {"consulta": LEVELS["read"]["fg"], "modifica": LEVELS["mixed"]["fg"
               "peligroso": LEVELS["write"]["fg"]}
 
 
+AI_OUTPUT_LIMIT = 12000  # caracteres de la salida que se mandan a la IA para interpretarla
+AI_INTERPRET_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "resumen": {"type": "string"},
+        "importante": {"type": "array", "items": {"type": "string"}},
+        "problemas": {"type": "array", "items": {"type": "string"}},
+        "siguientes": AI_SCHEMA["properties"]["alternativas"],
+    },
+    "required": ["resumen", "importante", "problemas", "siguientes"],
+}
+
+
 def os_description():
     try:
         for line in Path("/etc/os-release").read_text().splitlines():
@@ -879,6 +946,25 @@ def os_description():
     except OSError:
         pass
     return "Linux"
+
+
+def ai_interpret_prompt():
+    return f"""Eres el asistente de «Linux Command Center», una aplicación que ayuda a usar el terminal.
+El usuario ha ejecutado un comando y te pasa lo que ha mostrado. Explícale en español sencillo qué
+significa. Puede ser principiante.
+
+Sistema: {os_description()}, escritorio {os.environ.get("XDG_CURRENT_DESKTOP", "desconocido")}, shell bash.
+
+Cómo responder:
+- «resumen»: de 1 a 3 frases con la conclusión (¿ha ido bien?, ¿qué dice en conjunto?).
+- «importante»: de 0 a 6 puntos con lo que conviene saber, citando los valores concretos de la salida
+  (tamaños, porcentajes, nombres, errores) y qué significan.
+- «problemas»: errores, avisos o valores preocupantes con su causa probable; vacío si todo está bien.
+  No inventes problemas.
+- «siguientes»: de 0 a 3 comandos útiles para seguir (una línea de bash cada uno), con su explicación
+  y su riesgo («consulta», «modifica» o «peligroso»; ante la duda, el más alto). Prefiere los que solo
+  consultan; usa sudo solo si es imprescindible.
+- Si la salida está recortada, tenlo en cuenta y no supongas lo que falta."""
 
 
 def ai_system_prompt(catalog_names):
@@ -990,6 +1076,95 @@ def progress_of(raw):
             best, pos = m.group(1) + " %", m.start()
     return best
 
+def build_command(item, action="", arg="", extra=""):
+    """Orden de un comando del catálogo: [sudo] cmd [target_prefix arg] acción arg extra.
+    Es lo que muestra la vista previa (update_preview)."""
+    b = item.get("builder", {})
+    parts = ["sudo"] if b.get("sudo") else []
+    parts.append(item.get("cmd", item["name"]))
+    action, arg, extra = action.strip(), arg.strip(), extra.strip()
+    if arg and not b.get("raw"):
+        # ~ dentro de comillas no se expande: se pone la ruta completa.
+        arg = shlex.quote(os.path.expanduser(arg))
+    if b.get("target_prefix"):
+        # p. ej. git -C <carpeta> status / cmake --build <carpeta> --parallel
+        if arg:
+            parts += [b["target_prefix"], arg]
+        if action:
+            parts.append(action)
+    else:
+        if action:
+            parts.append(action)
+        if arg:
+            parts.append(arg)
+    if extra:
+        parts.append(extra)
+    if b.get("quiet_errors"):
+        parts.append("2>/dev/null")  # oculta avisos de «Permiso denegado»
+    return " ".join(parts)
+
+
+def _command_words(command):
+    """Palabras de una orden tal como las ve bash (con ~ expandido), sin el
+    «2>/dev/null» final; None si lleva algo que no es un comando simple."""
+    command = re.sub(r"\s+2>\s*/dev/null\s*$", "", command.strip())
+    if not command or re.search(r"[|&;<>`()\n]|\$\(", command):
+        return None
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    return [os.path.expanduser(w) for w in words]
+
+
+def match_catalog(command):
+    """Busca el comando del catálogo que produce exactamente `command` y cómo
+    rellenar sus campos. Devuelve (ficha, acción, argumento, extra) o None.
+    Solo se acepta si al reconstruir la orden sale la misma: así no se cambia
+    nunca lo que se va a ejecutar."""
+    words = _command_words(command)
+    if not words:
+        return None
+    candidates = []
+    for item in COMMANDS:
+        if item.get("task") or item.get("internal") or item.get("ai"):
+            continue
+        base = (["sudo"] if item.get("builder", {}).get("sudo") else []) + \
+            item.get("cmd", item["name"]).split()
+        if words[:len(base)] == base:
+            candidates.append((len(base), item))
+    for _, item in sorted(candidates, key=lambda c: -c[0]):
+        b = item.get("builder", {})
+        base_len = len(item.get("cmd", item["name"]).split()) + (1 if b.get("sudo") else 0)
+        rest = words[base_len:]
+        prefix_args = [("", rest)]
+        if b.get("target_prefix") and rest[:1] == [b["target_prefix"]] and len(rest) > 1:
+            prefix_args.insert(0, (rest[1], rest[2:]))
+        actions = sorted(b.get("actions", [""]), key=lambda a: -len(a.split()))
+        for pre_arg, tail in prefix_args:
+            for action in actions:
+                n = len(action.split())
+                if tail[:n] != action.split():
+                    continue
+                after = tail[n:]
+                options = []
+                if pre_arg:
+                    options.append((pre_arg, shlex.join(after)))
+                elif b.get("target"):
+                    if b.get("raw"):
+                        options.append((shlex.join(after), ""))
+                    elif after:
+                        options.append((after[0], shlex.join(after[1:])))
+                # Lo que empieza por «-» es una opción: mejor en Extra que en Argumento.
+                options.insert(0 if after[:1] and after[0].startswith("-") else len(options),
+                               ("", shlex.join(after)))
+                for arg, extra in options:
+                    if (not arg or b.get("target")) and \
+                            _command_words(build_command(item, action, arg, extra)) == words:
+                        return item, action, arg, extra
+    return None
+
+
 def risk_level(item, kind=True):
     """Nivel para el color. Con kind=False se ignora si es programa gráfico o
     tarea y se devuelve solo el alcance (read/mixed/write) según su campo risk;
@@ -1089,12 +1264,21 @@ def command_may_write(command):
     return False
 
 
-# Agrupar la lista por categoría (orden estable dentro de cada una).
-COMMANDS.sort(key=lambda c: c["cat"])
+def sort_text(text):
+    """Clave para ordenar alfabéticamente en español: sin mayúsculas ni tildes
+    («Índice» va con la «i», no al final)."""
+    plain = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in plain if not unicodedata.combining(ch)).casefold()
+
+def catalog_key(item):
+    """Orden de la lista: por categoría y, dentro de cada una, alfabético."""
+    return sort_text(item["cat"]), sort_text(item["name"])
+
+COMMANDS.sort(key=catalog_key)
 
 def category_names():
     """Categorías del combo (incluye las de las tareas creadas por el usuario)."""
-    return ["Todas"] + sorted({c["cat"] for c in COMMANDS})
+    return ["Todas"] + sorted({c["cat"] for c in COMMANDS}, key=sort_text)
 
 CATEGORIES = category_names()
 
@@ -1589,6 +1773,7 @@ class App:
         self.only_favs = tk.BooleanVar(value=False)
         self.level_filter = tk.StringVar(value="all")
         self.show_terminal = tk.BooleanVar(value=self.prefs.get("show_terminal", True))
+        self.show_windows = tk.BooleanVar(value=bool(self.prefs.get("show_windows", False)))
         self.fonts = []  # (fuente, tamaño base) para cambiar el tamaño de todo a la vez
         for name in NAMED_FONTS:
             font = tkfont.nametofont(name)
@@ -1800,15 +1985,24 @@ class App:
                            bg="#f2f4f7", relief="raised", offrelief="flat", bd=1,
                            padx=6, pady=1, cursor="hand2").pack(side="right", padx=1)
         ttk.Label(filters, text="Tamaño").pack(side="right", padx=(0, 4))
+        tk.Checkbutton(filters, text="🪟 Windows", variable=self.show_windows,
+                       command=self.toggle_windows, font=self.F("Sans", 9, "bold"),
+                       fg="#1565c0", activeforeground="#1565c0", bg="#f2f4f7",
+                       activebackground="#f2f4f7", highlightthickness=0, cursor="hand2"
+                       ).pack(side="right", padx=(0, 14))
 
-        panes = ttk.Panedwindow(self.root, orient="horizontal")
+        panes = self.panes = ttk.Panedwindow(self.root, orient="horizontal")
         panes.pack(fill="both", expand=True, padx=6, pady=(0, 6))
-        left = ttk.Frame(panes, padding=3)
+        left = self.list_pane = ttk.Frame(panes, padding=3)
         right_outer = ttk.Frame(panes)
         panes.add(left, weight=0)
         panes.add(right_outer, weight=1)
         right = self.make_scrollable(right_outer)
-        ttk.Label(left, text="COMANDOS", font=self.F("Sans", 9, "bold")).pack(anchor="w", pady=(0, 3))
+        list_head = ttk.Frame(left)
+        list_head.pack(fill="x", pady=(0, 3))
+        ttk.Label(list_head, text="COMANDOS", font=self.F("Sans", 9, "bold")).pack(side="left")
+        ttk.Button(list_head, text="+ Nueva tarea", command=self.new_task,
+                   cursor="hand2").pack(side="right")
         self.listbox = tk.Listbox(left, width=24, font=self.F("Monospace", 9), activestyle="dotbox",
                                   exportselection=False, relief="flat", bg="white")
         self.listbox.pack(fill="both", expand=True)
@@ -1834,14 +2028,16 @@ class App:
         # Solo visible si falta el programa: lo instala con apt (pide confirmación).
         self.install_button = ttk.Button(buttons, text="⬇ Instalar", command=self.install_missing,
                                          cursor="hand2")
-        self.fav_button = ttk.Button(buttons, text="☆", width=3, command=self.toggle_favorite, state="disabled")
-        self.fav_button.pack(side="right")
-        # Solo visible en sugerencias de la IA (guardar) y en tareas propias (editar).
-        self.task_button = ttk.Button(buttons, text="✎ Editar", command=self.edit_current_task)
 
-        # Título + nivel de riesgo en color
+        # Título + nivel de riesgo en color; a la derecha, favorito y «Guardar
+        # tarea» (aquí hay sitio; en la fila de Ejecutar no caben con la columna
+        # de Windows abierta).
         top = ttk.Frame(right)
         top.pack(fill="x")
+        self.fav_button = ttk.Button(top, text="☆", width=3, command=self.toggle_favorite, state="disabled")
+        self.fav_button.pack(side="right")
+        # En todas las fichas salvo programas gráficos y herramientas internas.
+        self.task_button = ttk.Button(top, text="✎ Editar", command=self.edit_current_task)
         self.title_label = ttk.Label(top, text="Selecciona un comando", font=self.F("Sans", 13, "bold"))
         self.title_label.pack(side="left")
         self.risk_label = tk.Label(top, text="", font=self.F("Sans", 8, "bold"), fg="white",
@@ -1917,6 +2113,8 @@ class App:
         self.stop_button.pack(side="right", padx=(0, 4))
         ttk.Button(out_head, text="📋 Copiar",
                    command=self.copy_output).pack(side="right", padx=(0, 4))
+        ttk.Button(out_head, text="🤖 Interpretar", style="AI.TButton", cursor="hand2",
+                   command=self.interpret_output).pack(side="right", padx=(0, 4))
         out_box = ttk.Frame(right)
         out_box.pack(fill="both", expand=True)
         self.output = tk.Text(out_box, height=8, width=30, wrap="none", font=self.F("Monospace", 9),
@@ -1962,7 +2160,6 @@ class App:
         levels = next((lv for key, _t, lv, _c in LEVEL_FILTERS
                        if key == self.level_filter.get()), None)
         self.filtered = []
-        self.listbox.delete(0, "end")
         for item in COMMANDS:
             if cat != "Todas" and item["cat"] != cat:
                 continue
@@ -1975,11 +2172,41 @@ class App:
             if query and query not in haystack:
                 continue
             self.filtered.append(item)
-            star = "★ " if item["name"] in self.prefs.get("favorites", []) else ""
-            self.listbox.insert("end", f"{star}{item['name']}")
+        # Si salen varias categorías, cada una lleva su encabezado en la lista.
+        # self.rows dice qué hay en cada línea: la ficha o None (encabezado).
+        self.listbox.delete(0, "end")
+        self.rows = []
+        headers = len({item["cat"] for item in self.filtered}) > 1
+        favorites = self.prefs.get("favorites", [])
+        windows = self.show_windows.get()
+        indent = " " if headers else ""
+        # Columna de Windows: los nombres se rellenan hasta el más largo (letra
+        # de ancho fijo, así la segunda columna queda alineada).
+        width = max((len(indent) + len(i["name"]) + (2 if i["name"] in favorites else 0)
+                     for i in self.filtered), default=0)
+        self.listbox.configure(width=min(width + 22, 50) if windows else 24)
+        for item in self.filtered:
+            if headers and (not self.rows or self.rows[-1] is None
+                            or self.rows[-1]["cat"] != item["cat"]):
+                title = item["cat"].upper()
+                if windows and not self.rows:
+                    title = f"{title:<{width}}  WINDOWS"
+                self.listbox.insert("end", title)
+                self.listbox.itemconfig("end", fg="#ffffff", bg="#5b6775",
+                                        selectbackground="#5b6775", selectforeground="#ffffff")
+                self.rows.append(None)
+            star = "★ " if item["name"] in favorites else ""
+            line = f"{indent}{star}{item['name']}"
+            if windows:
+                line = f"{line:<{width}}  {WINDOWS.get(item['name'], '—')}"
+            self.listbox.insert("end", line)
             self.color_list_item("end", item)
+            self.rows.append(item)
+        self.list_index = None
         if self.filtered:
-            self.listbox.selection_set(0)
+            first = self.rows.index(self.filtered[0])
+            self.listbox.selection_set(first)
+            self.list_index = first
             self.show_item(self.filtered[0])
         else:
             self.current = None
@@ -1992,15 +2219,61 @@ class App:
         fg = MISSING_FG if self.missing_program(item) else LEVELS[risk_level(item)]["fg"]
         self.listbox.itemconfig(index, fg=fg, selectbackground=fg, selectforeground="white")
 
+    def toggle_windows(self):
+        """Casilla «🪟 Windows»: muestra u oculta la columna y lo recuerda."""
+        self.prefs["show_windows"] = self.show_windows.get()
+        self.save_prefs("show_windows")
+        current = self.current
+        fields = (self.action.get(), self.target.get(), self.extra.get())
+        self.refresh_list()
+        # El panel no cambia solo de ancho una vez abierto: se mueve el divisor.
+        self.root.update_idletasks()
+        self.panes.sashpos(0, self.list_pane.winfo_reqwidth())
+        if current in self.rows:  # se queda en la misma ficha, sin perder lo escrito
+            i = self.rows.index(current)
+            self.listbox.selection_clear(0, "end")
+            self.listbox.selection_set(i)
+            self.listbox.activate(i)
+            self.listbox.see(i)
+            self.list_index = i
+            self.show_item(current)
+            if not current.get("ai"):
+                self.action.set(fields[0])
+                self.target.set(fields[1])
+                self.extra.set(fields[2])
+                self.update_preview()
+
     def select_command(self, _event=None):
         sel = self.listbox.curselection()
-        if sel and sel[0] < len(self.filtered):
-            self.show_item(self.filtered[sel[0]])
+        if not sel or sel[0] >= len(self.rows):
+            return
+        i = sel[0]
+        if self.rows[i] is None:
+            # Encabezado: se salta al comando de al lado, en el sentido en que
+            # se movía la selección (arriba con la flecha ↑, si no abajo).
+            step = -1 if self.list_index is not None and i < self.list_index else 1
+            j = i + step
+            while 0 <= j < len(self.rows) and self.rows[j] is None:
+                j += step
+            if not 0 <= j < len(self.rows):
+                j = i + 1  # encabezado del principio: el primer comando
+            self.listbox.selection_clear(0, "end")
+            self.listbox.selection_set(j)
+            self.listbox.activate(j)
+            self.listbox.see(j)
+            if j == 1:
+                self.listbox.see(0)  # que se vea también el primer encabezado
+            i = j
+        self.list_index = i
+        self.show_item(self.rows[i])
 
     def show_item(self, item):
         self.current = item
         self.title_label.configure(text=item["name"])
-        self.summary_label.configure(text=f"{item['cat']} · {item['summary']}")
+        summary = f"{item['cat']} · {item['summary']}"
+        if self.show_windows.get():
+            summary += f"\n🪟 En Windows: {WINDOWS.get(item['name'], 'sin equivalente directo')}"
+        self.summary_label.configure(text=summary)
         self.params_text.configure(state="normal")
         self.params_text.delete("1.0", "end")
         self.params_text.insert("1.0", item["params"])
@@ -2015,8 +2288,8 @@ class App:
         is_fav = item["name"] in self.prefs.get("favorites", [])
         self.fav_button.configure(text="★" if is_fav else "☆",
                                   state="disabled" if item.get("ai") else "normal")
-        if item.get("ai") or item.get("user"):
-            self.task_button.configure(text="💾 Guardar como tarea" if item.get("ai") else "✎ Editar")
+        if not item.get("internal") and not item.get("gui"):
+            self.task_button.configure(text="✎ Editar" if item.get("user") else "💾 Guardar tarea")
             self.task_button.pack(side="right", padx=(0, 4), before=self.fav_button)
         else:
             self.task_button.pack_forget()
@@ -2221,8 +2494,9 @@ class App:
 
     def after_install(self, item, code):
         """Al terminar la instalación: quita el gris de la lista y actualiza el semáforo."""
-        for i, it in enumerate(self.filtered):
-            self.color_list_item(i, it)
+        for i, it in enumerate(self.rows):
+            if it is not None:
+                self.color_list_item(i, it)
         if self.current is item:
             self.update_light()
         if code == "0" and not self.missing_packages(item):
@@ -2242,32 +2516,8 @@ class App:
             arg = os.path.expanduser(self.target.get().strip())
             self.show_preview(item["script"].strip().replace("@ARG@", shlex.quote(arg) if arg else "''"))
             return
-        base = item.get("cmd", item["name"])
-        parts = []
-        if b.get("sudo"):
-            parts.append("sudo")
-        parts.append(base)
-        action = self.action.get().strip()
-        arg = self.target.get().strip()
-        if arg:
-            arg = arg if b.get("raw") else shlex.quote(arg)
-        if b.get("target_prefix"):
-            # p. ej. git -C <carpeta> status / cmake --build <carpeta> --parallel
-            if arg:
-                parts += [b["target_prefix"], arg]
-            if action:
-                parts.append(action)
-        else:
-            if action:
-                parts.append(action)
-            if arg:
-                parts.append(arg)
-        extra = self.extra.get().strip()
-        if extra:
-            parts.append(extra)
-        if b.get("quiet_errors"):
-            parts.append("2>/dev/null")  # oculta avisos de «Permiso denegado»
-        self.show_preview(" ".join(parts))
+        self.show_preview(build_command(item, self.action.get(), self.target.get(),
+                                        self.extra.get()))
 
     def show_preview(self, command):
         lines = command.count("\n") + 1
@@ -2756,6 +3006,8 @@ read -r _
         t.tag_configure("cmd", font=self.F("Monospace", 11, "bold"), background="#e7f2e9",
                         lmargin1=8, lmargin2=8, rmargin=8, spacing1=4, spacing3=4)
         t.tag_configure("small", font=self.F("Sans", 9), foreground="#5b6775")
+        t.tag_configure("bullet", lmargin1=8, lmargin2=24, spacing1=2)
+        t.tag_configure("problem", lmargin1=8, lmargin2=24, spacing1=2, foreground="#c62828")
         for key, fg in AI_RISK_FG.items():
             t.tag_configure(key, foreground=fg, font=self.F("Sans", 9, "bold"))
         tk.Label(win, text="La IA puede equivocarse: revisa siempre el comando. "
@@ -2791,15 +3043,23 @@ read -r _
         if not question or (self.ai_job and self.ai_job.get("result") is None):
             return
         names = [c["name"] for c in COMMANDS]
-        args = ["claude", "-p", question, "--model", AI_MODEL,
-                "--system-prompt", ai_system_prompt(names),
-                "--output-format", "json", "--json-schema", json.dumps(AI_SCHEMA),
+        self.start_ai_job(question, ai_system_prompt(names), AI_SCHEMA,
+                          lambda answer: self.ai_render(question, answer))
+
+    def start_ai_job(self, prompt, system_prompt, schema, render):
+        """Lanza `claude -p` en un hilo; ai_poll llama a render(respuesta) al acabar."""
+        args = ["claude", "-p", prompt, "--model", AI_MODEL,
+                "--system-prompt", system_prompt,
+                "--output-format", "json", "--json-schema", json.dumps(schema),
                 # Sin herramientas ni configuración extra: solo contesta, no actúa,
                 # y la consulta es pequeña (rápida y gasta poco del plan).
                 "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
                 "--setting-sources", "", "--exclude-dynamic-system-prompt-sections",
                 "--no-session-persistence"]
-        job = self.ai_job = dict(question=question, result=None, proc=None, start=time.time())
+        old = self.ai_job
+        if old and old.get("proc") and old["proc"].poll() is None:
+            old["proc"].kill()  # se sustituye por la nueva consulta
+        job = self.ai_job = dict(result=None, proc=None, start=time.time(), render=render)
 
         def worker():
             try:
@@ -2844,41 +3104,13 @@ read -r _
             return
         secs = time.time() - job["start"]
         self.ai_status.configure(text=f"✔ Respuesta en {secs:.0f} s", fg="#2e7d32")
-        self.ai_render(job["question"], answer)
+        job["render"](answer)
 
     def ai_render(self, question, answer):
         t = self.ai_text
         t.configure(state="normal")
         t.delete("1.0", "end")
-
-        def suggestion(title, item):
-            cmd = (item.get("comando") or "").strip()
-            risk = item.get("riesgo", "modifica")
-            risk = risk if risk in AI_RISK_TEXT else "modifica"
-            t.insert("end", title + "  ", "h")
-            if cmd:
-                t.insert("end", f"● {AI_RISK_TEXT[risk]}", (risk,))
-                t.insert("end", "\n")
-                t.insert("end", cmd + "\n", "cmd")
-            else:
-                t.insert("end", "\n")
-            t.insert("end", (item.get("explicacion") or "").strip() + "\n")
-            if cmd:
-                bar = tk.Frame(t, bg="white")
-                use = ttk.Button(bar, text="▶ Usar este comando", style="Run.TButton",
-                                 command=lambda: self.use_ai_command(question, cmd, item, risk))
-                use.pack(side="left")
-                # Doble clic: además de usarlo, lo ejecuta (con la misma política
-                # de confirmación que el botón ▶ Ejecutar).
-                use.bind("<Double-Button-1>", lambda e: self.run_ai_command(question, cmd, item, risk))
-                ttk.Button(bar, text="Copiar", command=lambda: self.ai_copy(cmd)
-                           ).pack(side="left", padx=6)
-                ttk.Button(bar, text="💾 Guardar como tarea",
-                           command=lambda: self.save_ai_as_task(question, cmd, item, risk)
-                           ).pack(side="left")
-                t.window_create("end", window=bar)
-                t.insert("end", "\n")
-
+        suggestion = lambda title, item: self.ai_suggestion(question, title, item)
         suggestion("Comando propuesto", answer)
         for n, alt in enumerate(answer.get("alternativas") or [], 1):
             suggestion(f"Alternativa {n}", alt)
@@ -2895,6 +3127,84 @@ read -r _
         t.configure(state="disabled")
         t.yview_moveto(0)
 
+    def interpret_output(self):
+        """Botón 🤖 Interpretar: manda a la IA el comando y su salida (lo que hay
+        en «Resultado») y muestra su explicación en la ventana de la IA."""
+        text = self.output.get("1.0", "end-1c").strip()
+        if not text:
+            self.out_status.configure(text="No hay ningún resultado que interpretar", fg="#5b6775")
+            return
+        first = text.split("\n", 1)[0]
+        command = first[2:] if first.startswith("$ ") else ""
+        if len(text) > AI_OUTPUT_LIMIT:  # el principio y, sobre todo, el final
+            head = AI_OUTPUT_LIMIT // 5
+            text = (text[:head] + "\n[… salida recortada …]\n" + text[-(AI_OUTPUT_LIMIT - head):])
+        running = bool(self.run)
+        self.open_ai()
+        if not shutil.which("claude"):
+            return
+        prompt = ("Este es el resultado de un comando. La primera línea (tras «$») es el comando y la "
+                  "última indica cómo terminó" + (" (todavía estaba en curso)" if running else "") +
+                  ":\n\n" + text)
+        self.start_ai_job(prompt, ai_interpret_prompt(), AI_INTERPRET_SCHEMA,
+                          lambda answer: self.ai_render_interpretation(command, answer, len(text)))
+
+    def ai_render_interpretation(self, command, answer, sent):
+        t = self.ai_text
+        t.configure(state="normal")
+        t.delete("1.0", "end")
+        t.insert("end", "Interpretación del resultado\n", "h")
+        if command:
+            t.insert("end", command + "\n", "cmd")
+        t.insert("end", f"Se ha enviado a la IA el comando y su salida ({sent} caracteres).\n", "small")
+        t.insert("end", "Resumen\n", "h")
+        t.insert("end", (answer.get("resumen") or "").strip() + "\n")
+        points = [p for p in answer.get("importante") or [] if str(p).strip()]
+        if points:
+            t.insert("end", "Lo importante\n", "h")
+            for point in points:
+                t.insert("end", f"• {str(point).strip()}\n", "bullet")
+        problems = [p for p in answer.get("problemas") or [] if str(p).strip()]
+        if problems:
+            t.insert("end", "Problemas\n", "h")
+            for problem in problems:
+                t.insert("end", f"⚠ {str(problem).strip()}\n", "problem")
+        question = f"seguir tras {command}" if command else "seguir tras el comando"
+        for n, step in enumerate(answer.get("siguientes") or [], 1):
+            self.ai_suggestion(question, f"Siguiente paso {n}", step)
+        t.configure(state="disabled")
+        t.yview_moveto(0)
+
+    def ai_suggestion(self, question, title, item):
+        """Escribe en la ventana de la IA un comando sugerido con sus botones."""
+        t = self.ai_text
+        cmd = (item.get("comando") or "").strip()
+        risk = item.get("riesgo", "modifica")
+        risk = risk if risk in AI_RISK_TEXT else "modifica"
+        t.insert("end", title + "  ", "h")
+        if cmd:
+            t.insert("end", f"● {AI_RISK_TEXT[risk]}", (risk,))
+            t.insert("end", "\n")
+            t.insert("end", cmd + "\n", "cmd")
+        else:
+            t.insert("end", "\n")
+        t.insert("end", (item.get("explicacion") or "").strip() + "\n")
+        if cmd:
+            bar = tk.Frame(t, bg="white")
+            use = ttk.Button(bar, text="▶ Usar este comando", style="Run.TButton",
+                             command=lambda: self.use_ai_command(question, cmd, item, risk))
+            use.pack(side="left")
+            # Doble clic: además de usarlo, lo ejecuta (con la misma política
+            # de confirmación que el botón ▶ Ejecutar).
+            use.bind("<Double-Button-1>", lambda e: self.run_ai_command(question, cmd, item, risk))
+            ttk.Button(bar, text="Copiar", command=lambda: self.ai_copy(cmd)
+                       ).pack(side="left", padx=6)
+            ttk.Button(bar, text="💾 Guardar como tarea",
+                       command=lambda: self.save_ai_as_task(question, cmd, item, risk)
+                       ).pack(side="left")
+            t.window_create("end", window=bar)
+            t.insert("end", "\n")
+
     def ai_copy(self, text):
         self.root.clipboard_clear()
         self.root.clipboard_append(text)
@@ -2902,8 +3212,23 @@ read -r _
         self.ai_status.configure(text="📋 Comando copiado", fg="#1565c0")
 
     def use_ai_command(self, question, cmd, item, risk):
-        """Lleva la sugerencia a la ventana principal como ficha propia
-        (turquesa). Se ejecuta con el mismo botón y siempre pide confirmación."""
+        """Lleva la sugerencia a la ventana principal. Si es un comando de la
+        biblioteca, abre su ficha con Opciones, Argumento y Extra rellenos (solo
+        si así se obtiene exactamente la misma orden); si no, crea una ficha
+        propia (turquesa, editable)."""
+        match = match_catalog(cmd)
+        if match:
+            catalog_item, action, arg, extra = match
+            self.open_from_ai(catalog_item)
+            self.action.set(action)
+            self.target.set(arg)
+            self.extra.set(extra)
+            self.update_preview()
+            if self.ai_win:
+                self.ai_status.configure(
+                    text=f"✔ Abierto en la ficha «{catalog_item['name']}» de la biblioteca", fg="#2e7d32")
+            self.exec_button.focus_set()
+            return
         sug = dict(cat="Asistente de IA", name="sugerencia de la IA", ai=True, task=True,
                    needs={}, summary=question, params=(item.get("explicacion") or "").strip(),
                    example=cmd, risk=AI_RISK_TEXT[risk], script=cmd,
@@ -2926,11 +3251,13 @@ read -r _
         self.level_filter.set("all")
         self.only_favs.set(False)
         self.refresh_list()
-        if item in self.filtered:
-            i = self.filtered.index(item)
+        if item in self.rows:
+            i = self.rows.index(item)
             self.listbox.selection_clear(0, "end")
             self.listbox.selection_set(i)
+            self.listbox.activate(i)
             self.listbox.see(i)
+            self.list_index = i
         self.show_item(item)
         self.root.lift()
 
@@ -2945,7 +3272,7 @@ read -r _
             if item and item["name"] not in taken:
                 COMMANDS.append(item)
                 taken.add(item["name"])
-        COMMANDS.sort(key=lambda c: c["cat"])
+        COMMANDS.sort(key=catalog_key)
         if self.category_box:
             names = category_names()
             self.category_box.configure(values=names)
@@ -2976,14 +3303,42 @@ read -r _
                 risk=item["risk"], script=item["script"], kids=""))
         elif item.get("user"):
             self.open_task_editor(item, original=item["name"])
+        else:
+            self.open_task_editor(self.task_from_item(item))
 
-    def open_task_editor(self, data, original=None, parent=None):
+    def task_from_item(self, item):
+        """Datos para guardar como tarea propia un comando de la biblioteca (tal
+        como está montado, con sus opciones y argumento) o una tarea incluida."""
+        command = self.preview.get("1.0", "end").strip()
+        if item.get("task"):
+            command = item["script"].strip()  # conserva @ARG@
+        level = risk_level(item, kind=False)
+        if item.get("risk") in TASK_RISKS:
+            risk = item["risk"]
+        elif not self.needs_confirmation(command):
+            risk = "Consulta"
+        else:
+            risk = {"read": "Consulta", "mixed": "Consulta o modifica"}.get(level, "Modifica el sistema")
+        taken = {c["name"] for c in COMMANDS}
+        name, n = f"mi {item['name']}", 2
+        while name in taken:
+            name, n = f"mi {item['name']} {n}", n + 1
+        return dict(name=name, cat=USER_TASK_CAT, summary=item["summary"], params=item["params"],
+                    kids=KIDS.get(item["name"], "") or item.get("kids", ""),
+                    risk=risk, script=command)
+
+    def new_task(self):
+        """Botón «+ Nueva tarea»: editor vacío para escribir una tarea desde cero."""
+        self.open_task_editor(dict(name="", cat=USER_TASK_CAT, summary="", params="", kids="",
+                                   risk="Modifica el sistema", script=""), title="Nueva tarea")
+
+    def open_task_editor(self, data, original=None, parent=None, title=None):
         """Ventana para crear (original=None) o editar una tarea propia."""
         if self.task_win and self.task_win.winfo_exists():
             self.task_win.destroy()
         parent = parent if parent and parent.winfo_exists() else self.root
         win = self.task_win = tk.Toplevel(parent)
-        win.title(("Editar tarea" if original else "Guardar como tarea") + " · " + APP_NAME)
+        win.title((title or ("Editar tarea" if original else "Guardar como tarea")) + " · " + APP_NAME)
         win.geometry("640x640")
         win.configure(bg="#f2f4f7")
         win.transient(parent)
@@ -3024,7 +3379,7 @@ read -r _
         name = entry("Nombre", data.get("name", ""), "Aparece en la lista; no puede repetirse.")
         label("Categoría", "Elige una o escribe una nueva.")
         cat = tk.StringVar(value=data.get("cat") or USER_TASK_CAT)
-        cats = sorted({c["cat"] for c in COMMANDS} | {USER_TASK_CAT})
+        cats = sorted({c["cat"] for c in COMMANDS} | {USER_TASK_CAT}, key=sort_text)
         ttk.Combobox(form, textvariable=cat, values=cats).grid(row=row, column=1, sticky="ew", pady=(6, 0))
         row += 2
         summary = entry("Qué hace", data.get("summary", ""))

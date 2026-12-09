@@ -5,6 +5,7 @@ Ejecutar desde la raíz del proyecto:
 No abre ventanas: solo importa el módulo (main() no se ejecuta al importar).
 """
 import sys
+import os
 import unittest
 from pathlib import Path
 
@@ -276,6 +277,49 @@ class UserTaskTest(unittest.TestCase):
 
     def test_risks_cover_ai_risks(self):
         self.assertTrue(set(lcc.AI_RISK_TEXT.values()) <= set(lcc.TASK_RISKS))
+
+
+class WindowsTest(unittest.TestCase):
+    def test_names_exist(self):
+        names = {c["name"] for c in lcc.COMMANDS}
+        self.assertEqual(set(lcc.WINDOWS) - names, set())
+        for name, win in lcc.WINDOWS.items():
+            self.assertTrue(win.strip(), name)
+
+
+class OrderTest(unittest.TestCase):
+    def test_sorted_by_category_then_name(self):
+        keys = [lcc.catalog_key(c) for c in lcc.COMMANDS]
+        self.assertEqual(keys, sorted(keys))
+
+    def test_sort_ignores_case_and_accents(self):
+        names = sorted(["zeta", "Índice", "árbol", "ip", "Mapa"], key=lcc.sort_text)
+        self.assertEqual(names, ["árbol", "Índice", "ip", "Mapa", "zeta"])
+
+
+class MatchCatalogTest(unittest.TestCase):
+    def check(self, command, name, action, arg, extra):
+        m = lcc.match_catalog(command)
+        self.assertIsNotNone(m, command)
+        self.assertEqual((m[0]["name"], m[1], m[2], m[3]), (name, action, arg, extra))
+
+    def test_fills_fields(self):
+        home = os.path.expanduser("~")
+        self.check("ip route", "ip", "route", "", "")
+        self.check("ls -lah /etc", "ls", "-lah", "/etc", "")
+        self.check("du -sh ~/Descargas", "du", "-sh", home + "/Descargas", "")
+        self.check("sudo smartctl -a /dev/sda", "smartctl", "-a", "/dev/sda", "")
+        self.check("git -C ~/proyecto status", "git", "status", home + "/proyecto", "")
+        self.check("journalctl -p err -b", "journalctl", "-p err", "", "-b")
+
+    def test_never_changes_the_command(self):
+        # Tuberías, encadenados o un sudo que el catálogo no pone: no se adapta.
+        for command in ("du -sh * | sort -h", "ls; rm x", "echo $(id)", "smartctl -a /dev/sda",
+                        "programa-que-no-existe -x", ""):
+            self.assertIsNone(lcc.match_catalog(command), command)
+        for command in ("ip route", "ps aux --sort=-%mem", "ping -c 4 8.8.8.8", "tail -f /var/log/syslog"):
+            m = lcc.match_catalog(command)
+            self.assertEqual(lcc._command_words(lcc.build_command(*m)), lcc._command_words(command))
 
 
 class ParsersTest(unittest.TestCase):
