@@ -1,0 +1,79 @@
+# Linux Command Center
+
+Aplicación de escritorio (Tkinter, Python 3 sin dependencias externas) para Linux Mint:
+biblioteca de comandos con buscador, categorías, explicación, nivel de riesgo, favoritos,
+constructor interactivo, ejecución en terminal y un escáner de puertos integrado.
+Todo el texto de la interfaz y los comentarios están en **español**; mantenerlo así.
+
+## Archivos
+
+- `linux_command_center.py` — **toda** la aplicación en un único archivo (≈1600 líneas). Es la versión actual.
+- `instalar.sh` — instala en `~/.local/share/linux-command-center/`, crea el lanzador
+  `~/.local/bin/linux-command-center` y el `.desktop`. Solo copia el `.py`: cualquier archivo nuevo
+  que necesite la app debe añadirse aquí.
+- `LEEME.md` — documentación para el usuario final.
+- `tests/test_catalog.py` — comprobaciones de coherencia del catálogo y de los parsers del escáner.
+- `linux-command-center/` — **versión antigua** (560 líneas, distinta política de ejecución).
+  Solo de referencia; no editar ni instalar desde ahí.
+
+## Comandos
+
+```bash
+python3 linux_command_center.py                 # ejecutar desde el código fuente
+python3 -m unittest discover -s tests -v        # tests (no abren ventanas)
+python3 -m py_compile linux_command_center.py   # comprobación rápida de sintaxis
+./instalar.sh                                   # reinstalar la copia del menú (pide INTRO al final)
+```
+
+Requisitos: `python3-tk`; `zenity` opcional (diálogo de archivos nativo, con respaldo en `filedialog`).
+Preferencias del usuario: `~/.local/share/linux-command-center/preferences.json` (`favorites`, `recent`).
+
+## Estructura de `linux_command_center.py`
+
+1. **`COMMANDS`** — lista de `dict`, una entrada por comando. Claves:
+   - Obligatorias: `cat`, `name` (único; es la clave para favoritos y tablas auxiliares),
+     `summary`, `params`, `example`, `risk`, `builder`.
+   - Opcionales: `cmd` (orden real si difiere de `name`, p. ej. `name="ip route"`),
+     `pkg` (paquete apt si no coincide con el ejecutable), `gui=True` (se lanza sin terminal
+     ni confirmación), `internal` (herramienta propia, hoy solo `"port_scanner"`).
+   - `builder`: `actions` (lista del combo Opciones), `default` (debe estar en `actions`),
+     `target` (texto de ayuda del campo Argumento; `""` lo desactiva), `raw=True` (el argumento
+     no se entrecomilla: varios argumentos), `sudo=True` (antepone sudo),
+     `target_prefix` (p. ej. `-C` en `git -C <dir> status`).
+   - La lista se ordena por categoría al cargar; las categorías salen de los valores de `cat`.
+2. **`BROWSE`** — botones 📄/📁 de selección de ruta por nombre de comando (`kinds`, `append`, `filetypes`, `start`).
+3. **`LEVELS` / `risk_level()`** — el color (verde/ámbar/rojo/azul) se **deduce del texto de `risk`**:
+   empieza por "Consulta" sin "modific/cambia/extrae/ o " → `read`; "Consulta…"/"Acceso…" → `mixed`;
+   resto → `write`; `gui` → `gui`. Elegir bien la redacción de `risk` determina si se pide confirmación.
+4. **`REQUIRED_ARGS`** — argumentos mínimos (semáforo rojo bloquea ▶ Ejecutar). Entero o dict por opción;
+   las claves del dict deben coincidir con elementos de `actions`.
+5. **Escáner de puertos** (`parse_targets`, `parse_ports`, `Scanner`, `open_port_scanner`) — ventana
+   Toplevel con hilos (`ThreadPoolExecutor`) y una `queue` sondeada desde Tk. `parse_targets` incluye
+   adrede la dirección de red y la de difusión.
+6. **`class App`** — interfaz: `build_ui`, `refresh_list`, `show_item`, `update_preview`
+   (construye la orden: `[sudo] cmd [target_prefix arg] action arg extra`), `update_light` (semáforo),
+   `needs_confirmation` (política de seguridad), `execute_in_terminal`, `launch_gui`.
+
+## Política de ejecución (no relajar sin que lo pida el usuario)
+
+- Solo se ejecuta sin preguntar si `risk_level == "read"` **y** lo escrito por el usuario no contiene
+  `` ` ``, `$(`, operadores de shell (`| & ; < > ( )`), `sudo` inicial ni opciones de `RISKY_OPTIONS`.
+- Todo lo demás pide confirmación. Nunca guardar contraseñas ni elevar privilegios automáticamente.
+- El comando se ejecuta en el terminal del sistema (`x-terminal-emulator` → mate/gnome/xfce4/xterm)
+  con `bash -lc`, y la ventana espera INTRO.
+
+## Cómo ampliar
+
+- **Nuevo comando**: añadir el `dict` en `COMMANDS` dentro de su bloque de categoría; si recibe rutas,
+  entrada en `BROWSE`; si necesita argumentos, entrada en `REQUIRED_ARGS`; si el paquete apt no se
+  llama como el ejecutable, `pkg=`. Después ejecutar los tests.
+- **Nueva categoría**: basta con usar un `cat` nuevo.
+- **Nueva herramienta interna**: seguir el patrón de `internal="port_scanner"` (casos especiales en
+  `update_preview`, `execute_in_terminal` y `open_scanner`).
+- Mantener un solo archivo `.py` salvo que se decida lo contrario (el instalador copia solo ese).
+- Tras cambios relevantes, actualizar `LEEME.md` y avisar de que hay que volver a ejecutar `./instalar.sh`.
+
+## Detalles conocidos
+
+- El comentario de cabecera ("No ejecuta comandos") está desfasado: la app sí ejecuta tras confirmar.
+- El comentario del escáner menciona `escaner_puertos.py`, que no existe en este proyecto.

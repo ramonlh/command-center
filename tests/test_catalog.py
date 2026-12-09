@@ -1,0 +1,77 @@
+"""Comprobaciones de coherencia del catálogo COMMANDS y tablas auxiliares.
+
+Ejecutar desde la raíz del proyecto:
+    python3 -m unittest discover -s tests -v
+No abre ventanas: solo importa el módulo (main() no se ejecuta al importar).
+"""
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import linux_command_center as lcc  # noqa: E402
+
+REQUIRED_KEYS = {"cat", "name", "summary", "params", "example", "risk", "builder"}
+ALLOWED_KEYS = REQUIRED_KEYS | {"pkg", "gui", "cmd", "internal"}
+BUILDER_KEYS = {"actions", "target", "default", "raw", "sudo", "target_prefix"}
+
+
+class CatalogTest(unittest.TestCase):
+    def test_keys(self):
+        for c in lcc.COMMANDS:
+            with self.subTest(cmd=c.get("name")):
+                self.assertTrue(REQUIRED_KEYS <= c.keys(), REQUIRED_KEYS - c.keys())
+                self.assertTrue(c.keys() <= ALLOWED_KEYS, c.keys() - ALLOWED_KEYS)
+                b = c["builder"]
+                self.assertIn("actions", b)
+                self.assertTrue(b.keys() <= BUILDER_KEYS, b.keys() - BUILDER_KEYS)
+
+    def test_unique_names(self):
+        names = [c["name"] for c in lcc.COMMANDS]
+        dups = {n for n in names if names.count(n) > 1}
+        self.assertFalse(dups, f"Nombres repetidos: {dups}")
+
+    def test_default_in_actions(self):
+        for c in lcc.COMMANDS:
+            b = c["builder"]
+            with self.subTest(cmd=c["name"]):
+                self.assertIn(b.get("default", b["actions"][0]), b["actions"])
+
+    def test_risk_level_known(self):
+        for c in lcc.COMMANDS:
+            with self.subTest(cmd=c["name"]):
+                self.assertIn(lcc.risk_level(c), lcc.LEVELS)
+
+    def test_aux_tables_reference_existing_commands(self):
+        names = {c["name"] for c in lcc.COMMANDS}
+        for table in ("BROWSE", "REQUIRED_ARGS"):
+            unknown = set(getattr(lcc, table)) - names
+            with self.subTest(table=table):
+                self.assertFalse(unknown, f"{table} cita comandos inexistentes: {unknown}")
+
+    def test_required_args_options_exist(self):
+        by_name = {c["name"]: c for c in lcc.COMMANDS}
+        for name, rule in lcc.REQUIRED_ARGS.items():
+            if isinstance(rule, dict) and name in by_name:
+                actions = {a.strip() for a in by_name[name]["builder"]["actions"]}
+                with self.subTest(cmd=name):
+                    self.assertFalse(set(rule) - actions,
+                                     f"opciones no presentes en actions: {set(rule) - actions}")
+
+    def test_browse_kinds(self):
+        for name, cfg in lcc.BROWSE.items():
+            with self.subTest(cmd=name):
+                self.assertTrue(set(cfg["kinds"]) <= {"file", "dir"})
+
+
+class ParsersTest(unittest.TestCase):
+    def test_parse_ports(self):
+        self.assertEqual(sorted(lcc.parse_ports("22,80-82")), [22, 80, 81, 82])
+
+    def test_parse_targets_cidr(self):
+        # Incluye también la dirección de red y la de difusión (comportamiento deseado).
+        self.assertEqual(len(lcc.parse_targets("192.168.1.0/30")), 4)
+
+
+if __name__ == "__main__":
+    unittest.main()

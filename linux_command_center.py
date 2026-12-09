@@ -1,0 +1,1593 @@
+#!/usr/bin/env python3
+# Linux Command Center - biblioteca gráfica local de comandos Linux.
+# No ejecuta comandos: únicamente los explica, construye y copia.
+
+import json
+import shlex
+import os
+import shutil
+import subprocess
+import csv
+import ipaddress
+import queue
+import socket
+import threading
+import time
+import webbrowser
+from concurrent.futures import ThreadPoolExecutor
+import tkinter as tk
+from tkinter import ttk, messagebox, filedialog
+from pathlib import Path
+
+APP_NAME = "Linux Command Center"
+DATA_DIR = Path.home() / ".local" / "share" / "linux-command-center"
+DATA_FILE = DATA_DIR / "preferences.json"
+
+COMMANDS = [
+    # Archivos
+    dict(cat="Archivos y directorios", name="ls", summary="Lista archivos y directorios.",
+         params="-l: formato detallado; -a: incluye ocultos; -h: tamaños legibles; -R: recursivo.",
+         example="ls -lah ~/Documentos", risk="Consulta",
+         builder=dict(actions=["-lah", "-l", "-a", "-R"], target="Ruta (opcional)", default="-lah")),
+    dict(cat="Archivos y directorios", name="cp", summary="Copia archivos y directorios.",
+         params="-r: copia directorios; -i: pregunta antes de sobrescribir; -u: copia si el origen es más reciente.",
+         example="cp -i informe.txt copia.txt", risk="Modifica archivos",
+         builder=dict(actions=["-i", "-r", "-u", "-av"], target="Origen y destino (separados por espacio)", raw=True, default="-i")),
+    dict(cat="Archivos y directorios", name="mv", summary="Mueve o renombra archivos y directorios.",
+         params="-i: pregunta antes de sobrescribir; -n: no sobrescribe; -v: muestra operaciones.",
+         example="mv -i archivo.txt Documentos/", risk="Modifica archivos",
+         builder=dict(actions=["-i", "-n", "-v"], target="Origen y destino (separados por espacio)", raw=True, default="-i")),
+    dict(cat="Archivos y directorios", name="rm", summary="Elimina archivos o directorios. Usar con especial cuidado.",
+         params="-i: confirma; -r: recursivo; -f: fuerza sin preguntar. Evita combinar -rf sin comprobar la ruta.",
+         example="rm -i archivo.txt", risk="Destructivo",
+         builder=dict(actions=["-i", "-r", "-v"], target="Ruta", default="-i")),
+    dict(cat="Archivos y directorios", name="mkdir", summary="Crea directorios.",
+         params="-p: crea también directorios intermedios; -v: muestra lo creado.",
+         example="mkdir -p ~/Proyectos/prueba", risk="Modifica archivos",
+         builder=dict(actions=["-p", "-v"], target="Nombre o ruta", default="-p")),
+    dict(cat="Archivos y directorios", name="find", summary="Busca archivos y directorios por nombre, tipo o fecha.",
+         params="-name: nombre; -iname: nombre sin distinguir mayúsculas; -type f: archivos; -type d: directorios.",
+         example="find ~/Documentos -iname '*.pdf'", risk="Consulta",
+         builder=dict(actions=["-name", "-iname", "-type f", "-type d"], target="Ruta y criterio (revisar sintaxis)", raw=True, default="-iname")),
+    dict(cat="Archivos y directorios", name="du", summary="Calcula el espacio ocupado por archivos y directorios.",
+         params="-h: legible; -s: resumen; --max-depth=1: un nivel de profundidad.",
+         example="du -h --max-depth=1 ~/", risk="Consulta",
+         builder=dict(actions=["-sh", "-h --max-depth=1", "-ah"], target="Ruta", default="-sh")),
+    # Sistema
+    dict(cat="Sistema y diagnóstico", name="uname", summary="Muestra información del kernel y del sistema.",
+         params="-a: toda la información; -r: versión del kernel; -m: arquitectura.",
+         example="uname -a", risk="Consulta",
+         builder=dict(actions=["-a", "-r", "-m", "-n"], target="", default="-a")),
+    dict(cat="Sistema y diagnóstico", name="inxi", summary="Presenta información de hardware y sistema.",
+         params="-F: informe completo; -G: gráficos; -N: red; -S: sistema; -D: discos; -xx: más detalles.",
+         example="inxi -Fxxxz", risk="Consulta",
+         builder=dict(actions=["-Fxxxz", "-Gxx", "-Nxx", "-S", "-D"], target="", default="-Fxxxz")),
+    dict(cat="Sistema y diagnóstico", name="free", summary="Muestra el uso de memoria RAM y swap.",
+         params="-h: unidades legibles; -m: megabytes; -g: gigabytes.",
+         example="free -h", risk="Consulta",
+         builder=dict(actions=["-h", "-m", "-g"], target="", default="-h")),
+    dict(cat="Sistema y diagnóstico", name="df", summary="Muestra el espacio libre y ocupado de los sistemas de archivos.",
+         params="-h: unidades legibles; -T: tipo de sistema de archivos; -i: inodos.",
+         example="df -hT", risk="Consulta",
+         builder=dict(actions=["-h", "-hT", "-i"], target="", default="-h")),
+    dict(cat="Sistema y diagnóstico", name="top", summary="Monitoriza procesos y consumo de recursos en tiempo real.",
+         params="-u usuario: filtra por usuario; -p PID: filtra por proceso.",
+         example="top", risk="Consulta interactiva",
+         builder=dict(actions=["", "-u", "-p"], target="Usuario o PID (si procede)", default="")),
+    dict(cat="Sistema y diagnóstico", name="journalctl", summary="Consulta los registros del sistema gestionados por systemd.",
+         params="-b: arranque actual; -b -1: arranque anterior; -u: unidad; -f: seguimiento en directo; -p err: errores.",
+         example="journalctl -u NetworkManager -n 100 --no-pager", risk="Consulta",
+         builder=dict(actions=["-b", "-b -1", "-p err", "-n 100 --no-pager", "-f", "-u", "-f -u", "-n 100 --no-pager -u"],
+                      target="Unidad (solo con -u, p. ej. tailscaled)", default="-b")),
+    # Servicios
+    dict(cat="Servicios systemd", name="systemctl", summary="Consulta y administra servicios y unidades systemd.",
+         params="status: estado; start/stop/restart: iniciar/detener/reiniciar; enable/disable: activar/desactivar al arranque; is-active: comprobar actividad.",
+         example="systemctl status tailscaled", risk="Consulta o modifica servicios",
+         builder=dict(actions=["status", "start", "stop", "restart", "enable", "disable", "is-active"], target="Servicio (p. ej. tailscaled)", sudo=True, default="status")),
+    dict(cat="Servicios systemd", name="systemctl list-units", summary="Lista unidades cargadas por systemd.",
+         params="--type=service: solo servicios; --all: incluye inactivas; --failed: unidades fallidas.",
+         example="systemctl --failed", risk="Consulta",
+         builder=dict(actions=["--type=service", "--type=service --all", "--failed"], target="", default="--failed")),
+    dict(cat="Servicios systemd", name="systemd-analyze", summary="Analiza el arranque del sistema.",
+         params="time: tiempo total; blame: servicios más lentos; critical-chain: cadena crítica.",
+         example="systemd-analyze blame", risk="Consulta",
+         builder=dict(actions=["time", "blame", "critical-chain"], target="", default="blame")),
+    # Red
+    dict(cat="Redes y WiFi", name="ip", summary="Consulta y administra interfaces, direcciones y rutas IP.",
+         params="addr: direcciones; link: interfaces; route: rutas; neigh: vecinos ARP/NDP.",
+         example="ip addr show", risk="Consulta; algunas variantes modifican red",
+         builder=dict(actions=["addr show", "link show", "route", "neigh"], target="", default="addr show")),
+    dict(cat="Redes y WiFi", name="nmcli", summary="Administra NetworkManager, conexiones y WiFi.",
+         params="general status: estado; device status: dispositivos; connection show: conexiones; radio wifi: estado WiFi.",
+         example="nmcli device status", risk="Consulta o modifica red",
+         builder=dict(actions=["general status", "device status", "connection show", "radio wifi"], target="", default="device status")),
+    dict(cat="Redes y WiFi", name="escáner de puertos", internal="port_scanner", gui=True,
+         summary="Busca puertos TCP abiertos en una IP, un rango o una red completa, con nombre del equipo y banner del servicio.",
+         params="Opciones: grupo de puertos. Argumento: cualquier IP, nombre o rango (192.168.1.0-255, 172.16.*.*, 100.64.0.0/24, a.b.c.d-e.f.g.h); vacío = tu red. Extra: lista de puertos propia (22,80,8000-8100), sustituye al grupo.",
+         example="192.168.1.0-255 · Habituales", risk="Abre herramienta",
+         builder=dict(actions=["Habituales", "Web", "Acceso remoto", "Cámaras y DVR", "Domótica e IoT",
+                               "Compartir archivos e impresoras", "1-1024"],
+                      target="Direcciones (vacío = tu red)", raw=True, default="Habituales")),
+    dict(cat="Redes y WiFi", name="ping", summary="Comprueba conectividad IP con un destino.",
+         params="-c N: número de paquetes; -W N: espera por respuesta; -4/-6: fuerza IPv4/IPv6.",
+         example="ping -c 4 1.1.1.1", risk="Consulta de red",
+         builder=dict(actions=["-c 4", "-c 4 -W 2", "-4 -c 4"], target="Host o dirección IP", default="-c 4")),
+    dict(cat="Redes y WiFi", name="ss", summary="Muestra sockets y puertos de red.",
+         params="-t: TCP; -u: UDP; -l: escucha; -n: numérico; -p: proceso.",
+         example="sudo ss -tulpn", risk="Consulta",
+         builder=dict(actions=["-tulpn", "-tunap", "-lnt"], target="", sudo=True, default="-tulpn")),
+    dict(cat="Redes y WiFi", name="ip route", summary="Consulta la tabla de rutas IP.",
+         params="show: muestra rutas; get IP: consulta la ruta hacia un destino.",
+         example="ip route show", risk="Consulta",
+         builder=dict(actions=["show", "get"], target="Dirección IP (solo para get)", default="show")),
+    dict(cat="Redes y WiFi", name="traceroute", summary="Muestra los saltos de red hasta un destino.",
+         params="-n: no resuelve nombres; -m N: máximo de saltos.",
+         example="traceroute -n 1.1.1.1", risk="Consulta de red",
+         builder=dict(actions=["-n", "-m 20"], target="Host o IP", default="-n")),
+    # Seguridad y acceso
+    dict(cat="Seguridad y acceso remoto", name="sudo", summary="Ejecuta un comando con privilegios administrativos.",
+         params="-v: renueva credenciales; -l: muestra permisos; -k: invalida credenciales almacenadas.",
+         example="sudo -l", risk="Privilegios elevados",
+         builder=dict(actions=["-l", "-v", "-k"], target="", default="-l")),
+    dict(cat="Seguridad y acceso remoto", name="ssh", summary="Abre una sesión segura en otro equipo.",
+         params="-p PUERTO: puerto; -i CLAVE: clave privada; -v: diagnóstico detallado.",
+         example="ssh diego@100.68.139.33", risk="Acceso remoto",
+         builder=dict(actions=["", "-v", "-p 22"], target="usuario@host", default="")),
+    dict(cat="Seguridad y acceso remoto", name="tailscale", summary="Consulta el estado y administra Tailscale.",
+         params="status: nodos; ip: direcciones; ping: prueba; down/up: desconectar/conectar.",
+         example="tailscale status", risk="Consulta o cambia conectividad",
+         builder=dict(actions=["status", "ip -4", "ping", "up", "down"], target="Destino (solo para ping)", sudo=False, default="status")),
+    dict(cat="Seguridad y acceso remoto", name="chmod", summary="Cambia permisos de archivos y directorios.",
+         params="u/g/o/a: usuario/grupo/otros/todos; +x: añade ejecución; 644/755: modos octales.",
+         example="chmod 644 archivo.txt", risk="Modifica permisos",
+         builder=dict(actions=["644", "755", "u+x", "go-rwx"], target="Archivo o directorio", default="644")),
+    dict(cat="Seguridad y acceso remoto", name="chown", summary="Cambia propietario y grupo de archivos.",
+         params="usuario:grupo: asigna ambos; -R: recursivo. Usar con precaución.",
+         example="sudo chown ramon:ramon archivo.txt", risk="Modifica propiedad",
+         builder=dict(actions=["", "-R"], target="usuario:grupo ruta (revisar sintaxis)", raw=True, sudo=True, default="")),
+    # Discos
+    dict(cat="Discos y almacenamiento", name="lsblk", summary="Lista discos, particiones y puntos de montaje.",
+         params="-f: sistemas de archivos; -o: columnas; -p: rutas completas.",
+         example="lsblk -f", risk="Consulta",
+         builder=dict(actions=["-f", "-o NAME,SIZE,FSTYPE,MOUNTPOINTS", "-p"], target="", default="-f")),
+    dict(cat="Discos y almacenamiento", name="blkid", summary="Muestra UUID y tipos de sistemas de archivos.",
+         params="-o list: formato de lista; puede requerir sudo para ver todos los dispositivos.",
+         example="sudo blkid", risk="Consulta",
+         builder=dict(actions=["", "-o list"], target="", sudo=True, default="")),
+    dict(cat="Discos y almacenamiento", name="mount", summary="Muestra o monta sistemas de archivos.",
+         params="Sin parámetros: muestra montajes; dispositivo y punto de montaje: monta.",
+         example="findmnt", risk="Consulta o modifica montajes",
+         builder=dict(actions=["", "-a"], target="Dispositivo y punto de montaje (si procede)", raw=True, sudo=True, default="")),
+    dict(cat="Discos y almacenamiento", name="findmnt", summary="Muestra los sistemas de archivos montados.",
+         params="-T RUTA: sistema de archivos que contiene una ruta; -t TIPO: filtra por tipo.",
+         example="findmnt", risk="Consulta",
+         builder=dict(actions=["", "-T", "-t ext4"], target="Ruta o tipo (si procede)", default="")),
+    # Paquetes
+    dict(cat="Programas y paquetes", name="apt", summary="Instala, actualiza y administra paquetes en Linux Mint/Ubuntu.",
+         params="update: actualiza índices; upgrade: actualiza paquetes; install: instala; remove: desinstala; autoremove: limpia dependencias.",
+         example="sudo apt install nombre-paquete", risk="Modifica el sistema",
+         builder=dict(actions=["update", "upgrade", "install", "remove", "autoremove", "search", "show"], target="Paquete (cuando corresponda)", sudo=True, default="update")),
+    dict(cat="Programas y paquetes", name="dpkg", summary="Consulta y administra paquetes .deb.",
+         params="-l: lista; -L paquete: archivos instalados; -S ruta: paquete propietario.",
+         example="dpkg -l", risk="Consulta o modifica paquetes",
+         builder=dict(actions=["-l", "-L", "-S", "-i"], target="Paquete o archivo .deb", sudo=True, default="-l")),
+    dict(cat="Programas y paquetes", name="flatpak", summary="Administra aplicaciones Flatpak.",
+         params="list: lista; update: actualiza; install: instala; uninstall: desinstala; info: detalles.",
+         example="flatpak list", risk="Consulta o modifica aplicaciones",
+         builder=dict(actions=["list", "update", "info", "install", "uninstall"], target="Aplicación o ID (si procede)", default="list")),
+    # Procesos
+    dict(cat="Procesos y rendimiento", name="ps", summary="Muestra procesos en ejecución.",
+         params="aux: todos los procesos con usuario y consumo; -ef: formato completo; -u usuario: filtra usuario.",
+         example="ps aux", risk="Consulta",
+         builder=dict(actions=["aux", "-ef", "-u"], target="Usuario (solo con -u)", default="aux")),
+    dict(cat="Procesos y rendimiento", name="pgrep", summary="Busca procesos por nombre.",
+         params="-a: muestra línea de comandos; -u usuario: filtra por usuario.",
+         example="pgrep -a firefox", risk="Consulta",
+         builder=dict(actions=["-a", "-u"], target="Nombre de proceso o usuario", default="-a")),
+    dict(cat="Procesos y rendimiento", name="kill", summary="Envía una señal a un proceso identificado por PID.",
+         params="-15: solicita terminación normal; -9: fuerza terminación (último recurso); -HUP: señal HUP.",
+         example="kill -15 1234", risk="Detiene procesos",
+         builder=dict(actions=["-15", "-9", "-HUP"], target="PID", default="-15")),
+    # Logs y utilidades
+    dict(cat="Logs y utilidades", name="grep", summary="Busca texto dentro de archivos o salidas.",
+         params="-i: ignora mayúsculas; -n: número de línea; -r: recursivo; -E: expresiones regulares extendidas.",
+         example="grep -in 'error' archivo.log", risk="Consulta",
+         builder=dict(actions=["-in", "-rni", "-E"], target="Patrón y archivo (revisar sintaxis)", raw=True, default="-in")),
+    dict(cat="Logs y utilidades", name="tail", summary="Muestra el final de un archivo.",
+         params="-n 100: últimas 100 líneas; -f: sigue nuevas líneas; -F: sigue aunque rote el archivo.",
+         example="tail -f /var/log/syslog", risk="Consulta",
+         builder=dict(actions=["-n 100", "-f", "-n 200"], target="Archivo", default="-n 100")),
+    dict(cat="Logs y utilidades", name="tar", summary="Crea o extrae archivos comprimidos.",
+         params="-c: crear; -x: extraer; -v: mostrar; -f: archivo; -z: gzip; -t: listar contenido.",
+         example="tar -czvf copia.tar.gz carpeta/", risk="Crea o extrae archivos",
+         builder=dict(actions=["-czvf", "-xzvf", "-tzvf"], target="Archivo .tar.gz y ruta (según acción)", raw=True, default="-czvf")),
+    dict(cat="Logs y utilidades", name="date", summary="Muestra fecha y hora del sistema.",
+         params="+%F: fecha ISO; +%T: hora; -u: UTC.",
+         example="date '+%F %T'", risk="Consulta",
+         builder=dict(actions=["+%F", "+%T", "'+%F %T'", "-u"], target="", default="+%F")),
+    # ---- Comandos añadidos ----
+    # Discos y almacenamiento
+    dict(cat="Discos y almacenamiento", name="smartctl", pkg="smartmontools",
+         summary="Muestra el estado SMART (salud) de un disco.",
+         params="-a: toda la información; -H: solo el veredicto de salud; -i: identificación; -l error: registro de errores.",
+         example="sudo smartctl -a /dev/sda", risk="Consulta",
+         builder=dict(actions=["-a", "-H", "-i", "-l error"], target="Dispositivo (p. ej. /dev/sda o /dev/nvme0)", sudo=True, default="-H")),
+    dict(cat="Discos y almacenamiento", name="zpool", pkg="zfsutils-linux",
+         summary="Consulta el estado de los pools ZFS.",
+         params="status: estado y errores; status -x: solo pools con problemas; list: capacidad; iostat -v: actividad por disco.",
+         example="zpool status", risk="Consulta",
+         builder=dict(actions=["status", "status -x", "list", "iostat -v"], target="Pool (opcional, p. ej. rpool)", default="status")),
+    dict(cat="Discos y almacenamiento", name="zfs", pkg="zfsutils-linux",
+         summary="Lista datasets y snapshots ZFS.",
+         params="list: datasets; list -t snapshot: instantáneas; -o: columnas a mostrar.",
+         example="zfs list -t snapshot", risk="Consulta",
+         builder=dict(actions=["list", "list -t snapshot", "list -o name,used,avail,compressratio"], target="Dataset (opcional)", default="list")),
+    # Hardware y puertos serie
+    dict(cat="Hardware y puertos serie", name="lsusb", pkg="usbutils",
+         summary="Lista los dispositivos USB conectados (adaptadores serie, radios, etc.).",
+         params="-t: árbol por buses y puertos; -v: detalle completo.",
+         example="lsusb -t", risk="Consulta",
+         builder=dict(actions=["", "-t", "-v"], target="", default="")),
+    dict(cat="Hardware y puertos serie", name="lspci", pkg="pciutils",
+         summary="Lista los dispositivos PCI (gráfica, red, controladoras).",
+         params="-k: muestra el driver en uso; -nn: identificadores de fabricante y modelo.",
+         example="lspci -k", risk="Consulta",
+         builder=dict(actions=["", "-k", "-nn"], target="", default="-k")),
+    dict(cat="Hardware y puertos serie", name="sensors", pkg="lm-sensors",
+         summary="Muestra temperaturas, ventiladores y voltajes.",
+         params="-f: grados Fahrenheit. Si no muestra nada, ejecuta antes: sudo sensors-detect.",
+         example="sensors", risk="Consulta",
+         builder=dict(actions=["", "-f"], target="", default="")),
+    dict(cat="Hardware y puertos serie", name="dmesg",
+         summary="Muestra los mensajes del kernel (conexión de USB, errores de hardware).",
+         params="-T: fechas legibles; --level=err,warn: solo errores y avisos; -w: sigue en directo (útil al enchufar un USB).",
+         example="sudo dmesg -T --level=err,warn", risk="Consulta",
+         builder=dict(actions=["-T --level=err,warn", "-T", "-Tw"], target="", sudo=True, default="-T --level=err,warn")),
+    dict(cat="Hardware y puertos serie", name="puertos serie", cmd="ls -l",
+         summary="Lista los puertos serie USB disponibles.",
+         params="/dev/ttyUSB*: adaptadores tipo PL2303/CH340/FTDI; /dev/ttyACM*: placas CDC (ESP32-S3, Arduino); by-id: nombres estables.",
+         example="ls -l /dev/serial/by-id", risk="Consulta",
+         builder=dict(actions=["/dev/ttyUSB* /dev/ttyACM*", "/dev/serial/by-id"], target="", default="/dev/ttyUSB* /dev/ttyACM*")),
+    dict(cat="Hardware y puertos serie", name="groups",
+         summary="Muestra los grupos del usuario. Para usar puertos serie hay que estar en «dialout».",
+         params="Sin argumento: usuario actual. Para añadirte: sudo usermod -aG dialout $USER (y volver a iniciar sesión).",
+         example="groups", risk="Consulta",
+         builder=dict(actions=[""], target="Usuario (opcional)", default="")),
+    dict(cat="Hardware y puertos serie", name="picocom", pkg="picocom",
+         summary="Terminal serie sencillo para hablar con un puerto (ESP32, radios, módems).",
+         params="-b: velocidad en baudios. Salir: Ctrl+A y después Ctrl+X. --echo: muestra lo que escribes.",
+         example="picocom -b 115200 /dev/ttyUSB0", risk="Acceso a puerto serie",
+         builder=dict(actions=["-b 115200", "-b 9600", "-b 19200", "-b 38400", "-b 57600"], target="Puerto (p. ej. /dev/ttyUSB0)", default="-b 115200")),
+    # Redes
+    dict(cat="Redes y WiFi", name="curl", pkg="curl",
+         summary="Hace peticiones HTTP: comprueba si una web o un panel local responde.",
+         params="-I: solo cabeceras; -L: sigue redirecciones; -sS: silencioso pero muestra errores.",
+         example="curl -I http://localhost:8088", risk="Consulta de red",
+         builder=dict(actions=["-I", "-L -I", "-sS"], target="URL (p. ej. http://localhost:8088)", default="-I")),
+    dict(cat="Redes y WiFi", name="host",
+         summary="Resuelve nombres DNS (o el inverso de una IP).",
+         params="-t MX: servidores de correo; -t AAAA: IPv6.",
+         example="host debian.org", risk="Consulta de red",
+         builder=dict(actions=["", "-t MX", "-t AAAA"], target="Dominio o IP", default="")),
+    dict(cat="Redes y WiFi", name="nc", pkg="netcat-openbsd",
+         summary="Comprueba si un puerto TCP/UDP de un equipo está abierto.",
+         params="-z: solo comprueba; -v: detallado; -w 3: espera máxima 3 s; -u: UDP.",
+         example="nc -zv -w 3 192.168.1.10 8092", risk="Consulta de red",
+         builder=dict(actions=["-zv -w 3", "-zv", "-zvu"], target="Host y puerto (separados por espacio)", raw=True, default="-zv -w 3")),
+    dict(cat="Seguridad y acceso remoto", name="ssh-copy-id",
+         summary="Copia tu clave pública a otro equipo para entrar por SSH sin contraseña.",
+         params="-i: clave concreta a copiar.",
+         example="ssh-copy-id usuario@equipo", risk="Modifica el equipo remoto",
+         builder=dict(actions=["", "-i ~/.ssh/id_ed25519.pub"], target="usuario@host", default="")),
+    dict(cat="Seguridad y acceso remoto", name="scp",
+         summary="Copia archivos entre equipos por SSH.",
+         params="-r: carpetas; -P: puerto. Remoto: usuario@host:/ruta.",
+         example="scp informe.pdf usuario@equipo:~/", risk="Copia archivos",
+         builder=dict(actions=["", "-r", "-P 22"], target="Origen y destino (separados por espacio)", raw=True, default="")),
+    dict(cat="Archivos y directorios", name="rsync", pkg="rsync",
+         summary="Copia y sincroniza carpetas (local o remoto); solo transfiere lo que ha cambiado.",
+         params="-a: conserva permisos y fechas; -v: detalle; -h: legible; --dry-run: simula sin copiar; --delete: BORRA en destino lo que no está en origen.",
+         example="rsync -avh --progress ~/Proyectos/ /media/copia/Proyectos/", risk="Modifica archivos",
+         builder=dict(actions=["-avh --progress", "-avh --progress --dry-run", "-avh --progress --delete"],
+                      target="Origen y destino (separados por espacio)", raw=True, default="-avh --progress --dry-run")),
+    # Servicios
+    dict(cat="Servicios systemd", name="systemctl --user", cmd="systemctl --user",
+         summary="Gestiona los servicios del usuario (sin sudo).",
+         params="status/start/stop/restart: servicio concreto; list-units: lista los servicios del usuario.",
+         example="systemctl --user status pipewire", risk="Consulta o modifica servicios de usuario",
+         builder=dict(actions=["status", "start", "stop", "restart", "list-units --type=service"], target="Servicio", default="status")),
+    # Desarrollo
+    dict(cat="Desarrollo", name="git", pkg="git",
+         summary="Operaciones habituales de Git sobre un repositorio.",
+         params="status: cambios pendientes; pull: trae y fusiona; fetch: solo trae; log --oneline -20: últimos commits; diff: cambios sin confirmar; branch -a: ramas.",
+         example="git -C ~/Icom7300MK2 status", risk="Consulta o modifica repositorio",
+         builder=dict(actions=["status", "pull", "fetch", "log --oneline -20", "diff", "branch -a"],
+                      target="Carpeta del repositorio", target_prefix="-C", default="status")),
+    dict(cat="Desarrollo", name="cmake", pkg="cmake",
+         summary="Compila un proyecto CMake ya configurado.",
+         params="--parallel: usa varios núcleos; --target clean: limpia lo compilado. Elige la carpeta build.",
+         example="cmake --build ~/Icom7300MK2/build --parallel", risk="Compila (crea archivos)",
+         builder=dict(actions=["--parallel", "", "--target clean"], target="Carpeta build", target_prefix="--build", default="--parallel")),
+    dict(cat="Desarrollo", name="make", pkg="make",
+         summary="Compila un proyecto con Makefile.",
+         params="-j$(nproc): usa todos los núcleos; clean: limpia lo compilado.",
+         example="make -C ~/proyecto -j$(nproc)", risk="Compila (crea archivos)",
+         builder=dict(actions=["-j$(nproc)", "", "clean"], target="Carpeta del proyecto", target_prefix="-C", default="-j$(nproc)")),
+    # Archivos
+    dict(cat="Archivos y directorios", name="stat",
+         summary="Muestra detalles de un archivo: tamaño, permisos, propietario y fechas.",
+         params="-c: formato personalizado (p. ej. -c '%s %n').",
+         example="stat informe.pdf", risk="Consulta",
+         builder=dict(actions=[""], target="Archivo o carpeta", default="")),
+    dict(cat="Archivos y directorios", name="file",
+         summary="Identifica el tipo real de un archivo por su contenido.",
+         params="-i: tipo MIME; -b: sin repetir el nombre.",
+         example="file firmware.bin", risk="Consulta",
+         builder=dict(actions=["", "-i", "-b"], target="Archivo", default="")),
+    dict(cat="Archivos y directorios", name="sha256sum",
+         summary="Calcula o verifica la suma SHA-256 (comprobar descargas e imágenes).",
+         params="Sin opciones: calcula; -c: verifica contra un archivo .sha256.",
+         example="sha256sum linuxmint.iso", risk="Consulta",
+         builder=dict(actions=["", "-c"], target="Archivo", default="")),
+    dict(cat="Archivos y directorios", name="diff",
+         summary="Compara dos archivos o carpetas.",
+         params="-u: formato unificado; -q: solo indica si difieren; -r: recursivo en carpetas.",
+         example="diff -u config.old config", risk="Consulta",
+         builder=dict(actions=["-u", "-q", "-ru"], target="Archivo A y archivo B", raw=True, default="-u")),
+    dict(cat="Archivos y directorios", name="ln",
+         summary="Crea enlaces (accesos directos) a archivos o carpetas.",
+         params="-s: enlace simbólico; -f: reemplaza si existe; -v: muestra lo hecho.",
+         example="ln -s ~/Proyectos/panel ~/Escritorio/panel", risk="Modifica archivos",
+         builder=dict(actions=["-sv", "-sfv"], target="Destino real y nombre del enlace", raw=True, default="-sv")),
+    dict(cat="Archivos y directorios", name="zip", pkg="zip",
+         summary="Comprime archivos o carpetas en .zip.",
+         params="-r: incluye carpetas; -9: máxima compresión.",
+         example="zip -r copia.zip carpeta/", risk="Crea archivos",
+         builder=dict(actions=["-r", "-9r"], target="Archivo .zip y lo que se comprime", raw=True, default="-r")),
+    dict(cat="Archivos y directorios", name="unzip", pkg="unzip",
+         summary="Lista o extrae un archivo .zip.",
+         params="-l: lista el contenido; sin opciones: extrae aquí; -d: extrae en una carpeta (carpeta y después el .zip).",
+         example="unzip -d destino archivo.zip", risk="Consulta o extrae archivos",
+         builder=dict(actions=["-l", "", "-d"], target="Archivo .zip (con -d: carpeta y .zip)", raw=True, default="-l")),
+    dict(cat="Archivos y directorios", name="wc",
+         summary="Cuenta líneas, palabras o bytes de un archivo.",
+         params="-l: líneas; -w: palabras; -c: bytes.",
+         example="wc -l registro.log", risk="Consulta",
+         builder=dict(actions=["-l", "-w", "-c"], target="Archivo", default="-l")),
+    # Sistema
+    dict(cat="Sistema y diagnóstico", name="uptime",
+         summary="Tiempo encendido y carga media del sistema.",
+         params="-p: formato legible; -s: fecha de arranque.",
+         example="uptime -p", risk="Consulta",
+         builder=dict(actions=["", "-p", "-s"], target="", default="-p")),
+    dict(cat="Sistema y diagnóstico", name="hostnamectl",
+         summary="Muestra nombre del equipo, sistema, kernel y hardware.",
+         params="Sin opciones muestra el resumen.",
+         example="hostnamectl", risk="Consulta",
+         builder=dict(actions=[""], target="", default="")),
+    dict(cat="Sistema y diagnóstico", name="lsb_release",
+         summary="Muestra la distribución y versión instaladas.",
+         params="-a: todo; -d: descripción; -c: nombre en clave.",
+         example="lsb_release -a", risk="Consulta",
+         builder=dict(actions=["-a", "-d", "-c"], target="", default="-a")),
+    dict(cat="Programas y paquetes", name="apt list", cmd="apt list",
+         summary="Lista paquetes con actualización pendiente o instalados.",
+         params="--upgradable: actualizables; --installed: instalados (lista larga).",
+         example="apt list --upgradable", risk="Consulta",
+         builder=dict(actions=["--upgradable", "--installed"], target="", default="--upgradable")),
+    dict(cat="Procesos y rendimiento", name="htop", pkg="htop",
+         summary="Monitor de procesos interactivo, más cómodo que top.",
+         params="-t: vista en árbol; -u: solo un usuario. Salir con q o F10.",
+         example="htop -t", risk="Consulta interactiva",
+         builder=dict(actions=["", "-t", "-u"], target="Usuario (solo con -u)", default="")),
+    # ---- Programas gráficos (se abren sin terminal ni confirmación) ----
+    dict(cat="Programas gráficos", name="nemo", gui=True,
+         summary="Gestor de archivos de Linux Mint.",
+         params="Sin argumento abre la carpeta personal; con una carpeta, la abre directamente.",
+         example="nemo ~/Proyectos", risk="Abre programa",
+         builder=dict(actions=[""], target="Carpeta (opcional)", default="")),
+    dict(cat="Programas gráficos", name="xdg-open", gui=True,
+         summary="Abre un archivo, carpeta o URL con su programa predeterminado.",
+         params="PDF → visor, imagen → visor de imágenes, http://… → navegador, carpeta → Nemo.",
+         example="xdg-open http://localhost:8088", risk="Abre programa",
+         builder=dict(actions=[""], target="Archivo, carpeta o URL", default="")),
+    dict(cat="Programas gráficos", name="xed", gui=True, pkg="xed",
+         summary="Editor de texto de Linux Mint.",
+         params="Puedes abrir un archivo concreto; +N salta a la línea N (en Extra).",
+         example="xed ~/.bashrc", risk="Abre programa",
+         builder=dict(actions=[""], target="Archivo (opcional)", default="")),
+    dict(cat="Programas gráficos", name="xreader", gui=True, pkg="xreader",
+         summary="Visor de PDF y documentos.",
+         params="Abre el documento indicado.",
+         example="xreader manual.pdf", risk="Abre programa",
+         builder=dict(actions=[""], target="Documento (opcional)", default="")),
+    dict(cat="Programas gráficos", name="gnome-terminal", gui=True, pkg="gnome-terminal",
+         summary="Abre un terminal nuevo, opcionalmente en una carpeta concreta.",
+         params="Elige una carpeta para que el terminal se abra ya situado en ella.",
+         example="gnome-terminal --working-directory ~/Icom7300MK2", risk="Abre programa",
+         builder=dict(actions=[""], target="Carpeta de trabajo (opcional)", target_prefix="--working-directory", default="")),
+    dict(cat="Programas gráficos", name="gnome-system-monitor", gui=True, pkg="gnome-system-monitor",
+         summary="Monitor del sistema: procesos, uso de CPU, memoria y discos.",
+         params="Sin opciones.", example="gnome-system-monitor", risk="Abre programa",
+         builder=dict(actions=[""], target="", default="")),
+    dict(cat="Programas gráficos", name="gnome-disks", gui=True, pkg="gnome-disk-utility",
+         summary="Discos: particiones, datos SMART, pruebas de rendimiento e imágenes.",
+         params="Sin opciones.", example="gnome-disks", risk="Abre programa",
+         builder=dict(actions=[""], target="", default="")),
+    dict(cat="Programas gráficos", name="baobab", gui=True, pkg="baobab",
+         summary="Analizador de uso de disco: muestra qué carpetas ocupan más.",
+         params="Con una carpeta, la analiza directamente.", example="baobab ~/", risk="Abre programa",
+         builder=dict(actions=[""], target="Carpeta (opcional)", default="")),
+    dict(cat="Programas gráficos", name="gparted", gui=True, pkg="gparted",
+         summary="Editor de particiones. Pide contraseña de administrador al abrirse.",
+         params="Cuidado: los cambios en particiones pueden borrar datos.", example="gparted", risk="Abre programa",
+         builder=dict(actions=[""], target="", default="")),
+    dict(cat="Programas gráficos", name="timeshift", cmd="timeshift-launcher", gui=True, pkg="timeshift",
+         summary="Instantáneas del sistema para volver atrás tras una actualización fallida.",
+         params="Pide contraseña de administrador al abrirse.", example="timeshift-launcher", risk="Abre programa",
+         builder=dict(actions=[""], target="", default="")),
+    dict(cat="Programas gráficos", name="mintupdate", gui=True, pkg="mintupdate",
+         summary="Gestor de actualizaciones de Linux Mint.",
+         params="Sin opciones.", example="mintupdate", risk="Abre programa",
+         builder=dict(actions=[""], target="", default="")),
+    dict(cat="Programas gráficos", name="mintinstall", gui=True, pkg="mintinstall",
+         summary="Gestor de software de Linux Mint.",
+         params="Sin opciones.", example="mintinstall", risk="Abre programa",
+         builder=dict(actions=[""], target="", default="")),
+    dict(cat="Programas gráficos", name="cinnamon-settings", gui=True, pkg="cinnamon-control-center",
+         summary="Configuración del sistema; puede abrir directamente un apartado.",
+         params="network: red; display: pantalla; sound: sonido; power: energía; keyboard: teclado; printers: impresoras.",
+         example="cinnamon-settings network", risk="Abre programa",
+         builder=dict(actions=["", "network", "display", "sound", "power", "keyboard", "printers"], target="", default="")),
+    dict(cat="Programas gráficos", name="nm-connection-editor", gui=True, pkg="network-manager-gnome",
+         summary="Editor avanzado de conexiones de red (IP fija, VPN, puentes).",
+         params="Sin opciones.", example="nm-connection-editor", risk="Abre programa",
+         builder=dict(actions=[""], target="", default="")),
+    dict(cat="Programas gráficos", name="gnome-calculator", gui=True, pkg="gnome-calculator",
+         summary="Calculadora (modos básico, científico, programación y financiero).",
+         params="Sin opciones.", example="gnome-calculator", risk="Abre programa",
+         builder=dict(actions=[""], target="", default="")),
+    dict(cat="Programas gráficos", name="gnome-screenshot", gui=True, pkg="gnome-screenshot",
+         summary="Captura de pantalla.",
+         params="-i: ventana interactiva; -a: seleccionar zona; -w: ventana activa; -d 5: retardo de 5 s.",
+         example="gnome-screenshot -i", risk="Abre programa",
+         builder=dict(actions=["-i", "-a", "-w", "-d 5"], target="", default="-i")),
+    dict(cat="Programas gráficos", name="firefox", gui=True, pkg="firefox",
+         summary="Navegador web; puede abrir una dirección concreta (p. ej. un panel local).",
+         params="--new-window: abre en ventana nueva; --private-window: ventana privada.",
+         example="firefox http://localhost:8088", risk="Abre programa",
+         builder=dict(actions=["", "--new-window", "--private-window"], target="URL (opcional)", default="")),
+    dict(cat="Programas gráficos", name="freecad", gui=True, pkg="freecad",
+         summary="Modelado CAD 3D paramétrico.",
+         params="Puedes abrir un archivo .FCStd directamente.", example="freecad pieza.FCStd", risk="Abre programa",
+         builder=dict(actions=[""], target="Archivo .FCStd (opcional)", default="")),
+    dict(cat="Programas gráficos", name="qtcreator", gui=True, pkg="qtcreator",
+         summary="Entorno de desarrollo Qt/C++.",
+         params="Puedes abrir un CMakeLists.txt o un proyecto directamente.", example="qtcreator ~/Icom7300MK2/CMakeLists.txt", risk="Abre programa",
+         builder=dict(actions=[""], target="Proyecto o archivo (opcional)", default="")),
+    dict(cat="Programas gráficos", name="anydesk", gui=True,
+         summary="Escritorio remoto AnyDesk.",
+         params="Con un ID o alias, conecta directamente con ese equipo.", example="anydesk 123456789", risk="Abre programa",
+         builder=dict(actions=[""], target="ID remoto (opcional)", default="")),
+]
+
+# Selector de archivos/carpetas para los comandos que reciben rutas.
+# kinds: botones que se muestran ("file", "dir").
+# append: añade la ruta al texto existente (comandos con varios argumentos,
+#         p. ej. origen y destino) en lugar de sustituirlo.
+# filetypes: filtro opcional del diálogo de archivos.
+BROWSE = {
+    "ls":      dict(kinds=("dir",)),
+    "cp":      dict(kinds=("file", "dir"), append=True),
+    "mv":      dict(kinds=("file", "dir"), append=True),
+    "rm":      dict(kinds=("file", "dir")),
+    "mkdir":   dict(kinds=("dir",)),
+    "find":    dict(kinds=("dir",), append=True),
+    "du":      dict(kinds=("file", "dir")),
+    "chmod":   dict(kinds=("file", "dir")),
+    "chown":   dict(kinds=("file", "dir"), append=True),
+    "mount":   dict(kinds=("file", "dir"), append=True),
+    "findmnt": dict(kinds=("dir",)),
+    "dpkg":    dict(kinds=("file",), filetypes=[("Paquetes Debian", "*.deb"), ("Todos", "*")]),
+    "grep":    dict(kinds=("file", "dir"), append=True),
+    "tail":    dict(kinds=("file",), filetypes=[("Logs y texto", "*.log *.txt"), ("Todos", "*")]),
+    "smartctl":  dict(kinds=("file",), start="/dev"),
+    "picocom":   dict(kinds=("file",), start="/dev"),
+    "scp":       dict(kinds=("file", "dir"), append=True),
+    "rsync":     dict(kinds=("file", "dir"), append=True),
+    "git":       dict(kinds=("dir",)),
+    "cmake":     dict(kinds=("dir",)),
+    "make":      dict(kinds=("dir",)),
+    "stat":      dict(kinds=("file", "dir")),
+    "file":      dict(kinds=("file",)),
+    "sha256sum": dict(kinds=("file",)),
+    "diff":      dict(kinds=("file", "dir"), append=True),
+    "ln":        dict(kinds=("file", "dir"), append=True),
+    "zip":       dict(kinds=("file", "dir"), append=True),
+    "unzip":     dict(kinds=("file", "dir"), append=True, filetypes=[("Archivos zip", "*.zip"), ("Todos", "*")]),
+    "wc":        dict(kinds=("file",)),
+    "nemo":      dict(kinds=("dir",)),
+    "xdg-open":  dict(kinds=("file", "dir")),
+    "xed":       dict(kinds=("file",)),
+    "xreader":   dict(kinds=("file",), filetypes=[("Documentos", "*.pdf *.epub *.djvu *.tif *.tiff"), ("Todos", "*")]),
+    "gnome-terminal": dict(kinds=("dir",)),
+    "baobab":    dict(kinds=("dir",)),
+    "freecad":   dict(kinds=("file",), filetypes=[("FreeCAD", "*.FCStd *.fcstd *.step *.stp *.stl"), ("Todos", "*")]),
+    "qtcreator": dict(kinds=("file", "dir")),
+    "tar":     dict(kinds=("file", "dir"), append=True,
+                    filetypes=[("Archivos tar", "*.tar *.tar.gz *.tgz *.tar.xz *.tar.bz2"), ("Todos", "*")]),
+}
+
+# Nivel de cada comando según su campo "risk": color en la lista y en la ficha.
+LEVELS = {
+    "read":  dict(label="Consulta",           fg="#1e7a34"),  # verde
+    "mixed": dict(label="Consulta o modifica", fg="#b86e00"),  # ámbar
+    "write": dict(label="Modifica / escribe",  fg="#b3261e"),  # rojo
+    "gui":   dict(label="Programa gráfico",    fg="#1565c0"),  # azul
+}
+MISSING_FG = "#9aa3ad"  # gris: programa no instalado
+
+def risk_level(item):
+    if item.get("gui"):
+        return "gui"
+    r = item.get("risk", "").lower()
+    if r.startswith("consulta") and not any(w in r for w in ("modific", "cambia", "extrae", " o ")):
+        return "read"
+    if r.startswith("consulta") or r.startswith("acceso"):
+        return "mixed"
+    return "write"
+
+# Número mínimo de argumentos que necesita cada comando para poder ejecutarse.
+# Un entero vale para todas las opciones; un dict lo indica por opción
+# (las opciones que no aparecen no necesitan argumento).
+REQUIRED_ARGS = {
+    "cp": 2, "mv": 2, "rm": 1, "mkdir": 1, "find": 1,
+    "top": {"-u": 1, "-p": 1},
+    "systemctl": 1,
+    "ping": 1, "traceroute": 1, "ssh": 1,
+    "ip route": {"get": 1},
+    "tailscale": {"ping": 1},
+    "chmod": 1, "chown": 2,
+    "apt": {"install": 1, "remove": 1, "search": 1, "show": 1},
+    "dpkg": {"-L": 1, "-S": 1, "-i": 1},
+    "flatpak": {"info": 1, "install": 1, "uninstall": 1},
+    "ps": {"-u": 1},
+    "pgrep": 1, "kill": 1,
+    "grep": {"-in": 2, "-E": 2, "-rni": 1},
+    "tail": 1,
+    "tar": {"-czvf": 2, "-xzvf": 1, "-tzvf": 1},
+    "journalctl": {"-u": 1, "-f -u": 1, "-n 100 --no-pager -u": 1},
+    "smartctl": 1, "picocom": 1,
+    "curl": 1, "host": 1, "nc": 2,
+    "ssh-copy-id": 1, "scp": 2, "rsync": 2,
+    "systemctl --user": {"status": 1, "start": 1, "stop": 1, "restart": 1},
+    "git": 1, "cmake": 1, "make": 1,
+    "stat": 1, "file": 1, "sha256sum": 1, "diff": 2, "ln": 2, "zip": 2,
+    "unzip": {"-l": 1, "": 1, "-d": 2}, "wc": 1,
+    "htop": {"-u": 1},
+    "xdg-open": 1,
+}
+
+# Agrupar la lista por categoría (orden estable dentro de cada una).
+COMMANDS.sort(key=lambda c: c["cat"])
+
+CATEGORIES = ["Todas"] + sorted({c["cat"] for c in COMMANDS})
+
+# =====================================================================
+# Escáner de puertos (también disponible como escaner_puertos.py)
+# =====================================================================
+
+APP_TITLE = "Escáner de puertos"
+MAX_HOSTS = 65536  # una /16 completa
+
+# Puerto -> servicio. "Habituales" es esta lista completa.
+COMMON_PORTS = {
+    21: "FTP", 22: "SSH", 23: "Telnet", 25: "SMTP", 53: "DNS",
+    80: "HTTP", 110: "POP3", 111: "RPC", 135: "MS-RPC", 139: "NetBIOS",
+    143: "IMAP", 161: "SNMP", 443: "HTTPS", 445: "SMB", 502: "Modbus TCP",
+    515: "LPD", 554: "RTSP", 631: "IPP/CUPS", 993: "IMAPS", 995: "POP3S",
+    1080: "SOCKS", 1883: "MQTT", 1900: "UPnP", 3000: "Web dev",
+    3306: "MySQL", 3389: "RDP", 5000: "Web/UPnP", 5432: "PostgreSQL",
+    5900: "VNC", 6379: "Redis", 6668: "Tuya", 7070: "AnyDesk",
+    8000: "HTTP alt", 8008: "HTTP alt", 8080: "HTTP proxy", 8081: "HTTP alt",
+    8088: "HTTP alt", 8089: "HTTP alt", 8091: "HTTP alt", 8092: "HTTP alt",
+    8123: "Home Assistant", 8443: "HTTPS alt", 8883: "MQTT TLS",
+    9000: "HTTP alt", 9100: "Impresora RAW", 34567: "DVR (XMEye)",
+    37777: "DVR (Dahua)", 41641: "Tailscale", 49152: "UPnP",
+}
+
+PORT_PRESETS = {
+    "Habituales": sorted(COMMON_PORTS),
+    "Web": [80, 443, 3000, 5000, 8000, 8008, 8080, 8081, 8088, 8089,
+            8091, 8092, 8123, 8443, 9000],
+    "Acceso remoto": [22, 23, 3389, 5900, 7070],
+    "Cámaras y DVR": [80, 443, 554, 8000, 34567, 37777],
+    "Domótica e IoT": [502, 1883, 1900, 6668, 8123, 8883],
+    "Compartir archivos e impresoras": [21, 139, 445, 515, 631, 9100],
+    "1-1024": list(range(1, 1025)),
+}
+
+# Puertos donde el servidor habla primero; en los HTTP se envía una petición.
+HTTP_PORTS = {80, 3000, 5000, 8000, 8008, 8080, 8081, 8088, 8089, 8091,
+              8092, 8123, 9000}
+
+
+# ---------------------------------------------------------------- análisis
+
+def _octet_values(spec):
+    """'*' -> 0..255 · '10-50' -> 10..50 · '7' -> 7"""
+    if spec == "*":
+        return range(0, 256)
+    if "-" in spec:
+        a, b = (int(x) for x in spec.split("-", 1))
+    else:
+        a = b = int(spec)
+    if not (0 <= a <= 255 and 0 <= b <= 255) or b < a:
+        raise ValueError(f"Octeto fuera de rango (0-255): {spec}")
+    return range(a, b + 1)
+
+
+def parse_targets(text):
+    """Admite, separados por comas o espacios:
+    192.168.1.0/24 · 192.168.1.* · 192.168.0-3.* · 192.168.1.0-255 ·
+    192.168.1.10-192.168.2.60 · 192.168.1.5 · nombre-de-equipo
+    Todas las direcciones se incluyen, también la .0 y la .255."""
+    hosts = []
+    for part in text.replace(",", " ").split():
+        octets = part.split(".")
+        if "/" in part:
+            net = ipaddress.ip_network(part, strict=False)
+            if net.num_addresses > MAX_HOSTS:
+                raise ValueError(f"Demasiadas direcciones (máximo {MAX_HOSTS}).")
+            hosts.extend(str(h) for h in net)
+        elif len(octets) == 4 and all(
+                o == "*" or o.replace("-", "", 1).isdigit() for o in octets) and (
+                "*" in part or "-" in part):
+            ranges = [_octet_values(o) for o in octets]
+            count = 1
+            for r in ranges:
+                count *= len(r)
+            if count + len(hosts) > MAX_HOSTS:
+                raise ValueError(f"Demasiadas direcciones (máximo {MAX_HOSTS}).")
+            hosts.extend(f"{a}.{b}.{c}.{d}" for a in ranges[0] for b in ranges[1]
+                         for c in ranges[2] for d in ranges[3])
+        elif "-" in part and part.replace("-", "").replace(".", "").isdigit():
+            start, end = part.split("-", 1)
+            first, last = ipaddress.ip_address(start), ipaddress.ip_address(end)
+            if int(last) < int(first):
+                raise ValueError(f"Rango invertido: {part}")
+            if int(last) - int(first) + 1 + len(hosts) > MAX_HOSTS:
+                raise ValueError(f"Demasiadas direcciones (máximo {MAX_HOSTS}).")
+            hosts.extend(str(ipaddress.ip_address(i)) for i in range(int(first), int(last) + 1))
+        else:
+            try:
+                hosts.append(str(ipaddress.ip_address(part)))
+            except ValueError:
+                hosts.append(socket.gethostbyname(part))
+        if len(hosts) > MAX_HOSTS:
+            raise ValueError(f"Demasiadas direcciones (máximo {MAX_HOSTS}).")
+    if not hosts:
+        raise ValueError("Escribe al menos una dirección o rango.")
+    return list(dict.fromkeys(hosts))
+
+
+def parse_ports(text):
+    """Nombre de preajuste, o lista tipo 22,80,8000-8100."""
+    for name, ports in PORT_PRESETS.items():
+        if text.strip().lower() == name.lower():
+            return list(ports)
+    ports = []
+    for part in text.replace(" ", "").split(","):
+        if not part:
+            continue
+        if "-" in part:
+            a, b = (int(x) for x in part.split("-", 1))
+            ports.extend(range(a, b + 1))
+        else:
+            ports.append(int(part))
+    ports = sorted({p for p in ports if 1 <= p <= 65535})
+    if not ports:
+        raise ValueError("Indica al menos un puerto válido (1-65535).")
+    return ports
+
+
+def local_network():
+    """Red /24 del equipo según la interfaz con ruta por defecto."""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("10.255.255.255", 1))  # no envía nada, solo elige interfaz
+        ip = s.getsockname()[0]
+        s.close()
+        return ip.rsplit(".", 1)[0] + ".0-255"
+    except OSError:
+        return "192.168.1.0-255"
+
+
+# ---------------------------------------------------------------- escaneo
+
+def probe(host, port, timeout, grab_banner):
+    """Devuelve (abierto, banner)."""
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as s:
+            if not grab_banner:
+                return True, ""
+            s.settimeout(max(timeout, 0.8))
+            try:
+                if port in HTTP_PORTS:
+                    s.sendall(f"HEAD / HTTP/1.0\r\nHost: {host}\r\n\r\n".encode())
+                data = s.recv(256)
+            except OSError:
+                return True, ""
+            text = data.decode("latin-1", "replace")
+            if port in HTTP_PORTS:
+                server = [l for l in text.splitlines() if l.lower().startswith("server:")]
+                first = text.splitlines()[0] if text else ""
+                return True, (server[0][7:].strip() if server else first).strip()
+            return True, " ".join(text.split())[:80]
+    except OSError:
+        return False, ""
+
+
+def reverse_dns(host):
+    try:
+        return socket.gethostbyaddr(host)[0]
+    except OSError:
+        return ""
+
+
+class Scanner:
+    """Escaneo en hilos. Los resultados salen por la cola `events`:
+    ("open", host, port, banner) · ("progress", hechos, total) ·
+    ("name", host, nombre) · ("done", segundos, cancelado)"""
+
+    def __init__(self, hosts, ports, timeout=0.5, workers=200,
+                 grab_banner=True, resolve=True):
+        self.hosts, self.ports = hosts, ports
+        self.timeout, self.workers = timeout, workers
+        self.grab_banner, self.resolve = grab_banner, resolve
+        self.events = queue.Queue()
+        self.stop_event = threading.Event()
+
+    def start(self):
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def stop(self):
+        self.stop_event.set()
+
+    def _task(self, host, port):
+        if self.stop_event.is_set():
+            return host, port, False, ""
+        ok, banner = probe(host, port, self.timeout, self.grab_banner)
+        return host, port, ok, banner
+
+    def _run(self):
+        t0 = time.time()
+        total = len(self.hosts) * len(self.ports)
+        done = 0
+        named = set()
+        with ThreadPoolExecutor(max_workers=self.workers) as pool:
+            futures = [pool.submit(self._task, h, p)
+                       for h in self.hosts for p in self.ports]
+            for fut in futures:
+                host, port, ok, banner = fut.result()
+                done += 1
+                if ok:
+                    self.events.put(("open", host, port, banner))
+                    if self.resolve and host not in named:
+                        named.add(host)
+                        pool.submit(lambda h=host: self.events.put(("name", h, reverse_dns(h))))
+                if done % 50 == 0 or done == total:
+                    self.events.put(("progress", done, total))
+                if self.stop_event.is_set():
+                    for f in futures:
+                        f.cancel()
+                    break
+        self.events.put(("done", time.time() - t0, self.stop_event.is_set()))
+
+
+# ---------------------------------------------------------------- interfaz
+
+def open_port_scanner(parent=None, targets_text=None, ports_text=None, autostart=False):
+    """Abre la ventana del escáner. Con `parent` se crea como ventana
+    secundaria (Toplevel) de esa aplicación; sin él, como ventana propia.
+    targets_text / ports_text rellenan los campos; autostart empieza ya."""
+    win = tk.Toplevel(parent) if parent is not None else tk.Tk(className="escaner-puertos")
+    win.title(APP_TITLE)
+    win.geometry("860x560")
+    win.minsize(700, 420)
+
+    state = {"scanner": None, "names": {}, "rows": {}}
+
+    # --- parámetros
+    top = ttk.Frame(win, padding=(10, 10, 10, 4))
+    top.pack(fill="x")
+    top.columnconfigure(1, weight=1)
+
+    ttk.Label(top, text="Direcciones").grid(row=0, column=0, sticky="w")
+    targets = tk.StringVar(value=targets_text or local_network())
+    ttk.Entry(top, textvariable=targets).grid(row=0, column=1, sticky="ew", padx=6)
+    ttk.Button(top, text="Mi red", width=8,
+               command=lambda: targets.set(local_network())).grid(row=0, column=2)
+    ttk.Label(top, text="Cualquier IP o nombre. Rangos: 172.16.5.0-255 · 100.64.*.* · 8.8.8.8 · 10.1.2.0/24",
+              foreground="gray").grid(row=1, column=1, sticky="w", padx=6)
+
+    ttk.Label(top, text="Puertos").grid(row=2, column=0, sticky="w", pady=(6, 0))
+    ports_var = tk.StringVar(value=ports_text or "Habituales")
+    ports_box = ttk.Combobox(top, textvariable=ports_var, values=list(PORT_PRESETS))
+    ports_box.grid(row=2, column=1, sticky="ew", padx=6, pady=(6, 0))
+    ttk.Label(top, text="o lista: 22,80,8000-8100", foreground="gray").grid(
+        row=2, column=2, sticky="w", pady=(6, 0))
+
+    opts = ttk.Frame(win, padding=(10, 0, 10, 4))
+    opts.pack(fill="x")
+    timeout_var = tk.DoubleVar(value=0.5)
+    workers_var = tk.IntVar(value=200)
+    banner_var = tk.BooleanVar(value=True)
+    dns_var = tk.BooleanVar(value=True)
+    ttk.Label(opts, text="Espera (s)").pack(side="left")
+    ttk.Spinbox(opts, from_=0.1, to=5, increment=0.1, width=5,
+                textvariable=timeout_var).pack(side="left", padx=(4, 12))
+    ttk.Label(opts, text="Hilos").pack(side="left")
+    ttk.Spinbox(opts, from_=10, to=1000, increment=50, width=5,
+                textvariable=workers_var).pack(side="left", padx=(4, 12))
+    ttk.Checkbutton(opts, text="Leer banner", variable=banner_var).pack(side="left", padx=4)
+    ttk.Checkbutton(opts, text="Nombre del equipo", variable=dns_var).pack(side="left", padx=4)
+
+    scan_btn = ttk.Button(opts, text="▶ Escanear")
+    scan_btn.pack(side="right")
+
+    # --- resultados
+    cols = ("ip", "nombre", "puerto", "servicio", "banner")
+    tree = ttk.Treeview(win, columns=cols, show="headings")
+    for c, title, w in zip(cols, ("IP", "Equipo", "Puerto", "Servicio", "Banner"),
+                           (120, 170, 60, 120, 340)):
+        tree.heading(c, text=title, command=lambda c=c: sort_by(c))
+        tree.column(c, width=w, anchor="e" if c == "puerto" else "w",
+                    stretch=(c == "banner"))
+    ysb = ttk.Scrollbar(win, orient="vertical", command=tree.yview)
+    tree.configure(yscrollcommand=ysb.set)
+    tree.pack(side="top", fill="both", expand=True, padx=(10, 0))
+    ysb.place(in_=tree, relx=1.0, rely=0, relheight=1.0, anchor="ne")
+
+    bottom = ttk.Frame(win, padding=10)
+    bottom.pack(fill="x")
+    progress = ttk.Progressbar(bottom, mode="determinate")
+    progress.pack(side="left", fill="x", expand=True)
+    status = ttk.Label(bottom, text="Listo", width=34)
+    status.pack(side="left", padx=8)
+    ttk.Button(bottom, text="Copiar", command=lambda: copy_rows()).pack(side="left")
+    ttk.Button(bottom, text="Exportar CSV…", command=lambda: export_csv()).pack(side="left", padx=(6, 0))
+
+    menu = tk.Menu(win, tearoff=0)
+
+    def ip_port(item):
+        v = tree.item(item, "values")
+        return v[0], int(v[2])
+
+    def open_browser():
+        sel = tree.selection()
+        if sel:
+            ip, port = ip_port(sel[0])
+            scheme = "https" if port in (443, 8443) else "http"
+            webbrowser.open(f"{scheme}://{ip}:{port}/")
+
+    menu.add_command(label="Abrir en el navegador", command=open_browser)
+    menu.add_command(label="Copiar IP:puerto", command=lambda: copy_rows(only_addr=True))
+
+    def popup(event):
+        item = tree.identify_row(event.y)
+        if item:
+            tree.selection_set(item)
+            menu.tk_popup(event.x_root, event.y_root)
+
+    tree.bind("<Button-3>", popup)
+    tree.bind("<Double-1>", lambda e: open_browser())
+
+    def sort_by(col):
+        rows = [(tree.set(i, col), i) for i in tree.get_children("")]
+        if col == "ip":
+            key = lambda r: ipaddress.ip_address(r[0])
+        elif col == "puerto":
+            key = lambda r: int(r[0])
+        else:
+            key = lambda r: r[0].lower()
+        for idx, (_, item) in enumerate(sorted(rows, key=key)):
+            tree.move(item, "", idx)
+
+    def all_rows():
+        return [tree.item(i, "values") for i in tree.get_children("")]
+
+    def copy_rows(only_addr=False):
+        items = tree.selection() or tree.get_children("")
+        if only_addr:
+            text = "\n".join(f"{tree.item(i,'values')[0]}:{tree.item(i,'values')[2]}" for i in items)
+        else:
+            text = "\n".join("\t".join(tree.item(i, "values")) for i in items)
+        win.clipboard_clear()
+        win.clipboard_append(text)
+        status.config(text="Copiado al portapapeles")
+
+    def export_csv():
+        rows = all_rows()
+        if not rows:
+            messagebox.showinfo(APP_TITLE, "No hay resultados que exportar.", parent=win)
+            return
+        path = filedialog.asksaveasfilename(parent=win, defaultextension=".csv",
+                                            initialfile="puertos.csv",
+                                            filetypes=[("CSV", "*.csv")])
+        if path:
+            with open(path, "w", newline="", encoding="utf-8") as f:
+                w = csv.writer(f)
+                w.writerow(["IP", "Equipo", "Puerto", "Servicio", "Banner"])
+                w.writerows(rows)
+            status.config(text="Exportado")
+
+    def poll():
+        sc = state["scanner"]
+        if sc is None:
+            return
+        try:
+            while True:
+                ev = sc.events.get_nowait()
+                kind = ev[0]
+                if kind == "open":
+                    _, host, port, banner = ev
+                    item = tree.insert("", "end", values=(
+                        host, state["names"].get(host, ""), port,
+                        COMMON_PORTS.get(port, ""), banner))
+                    state["rows"].setdefault(host, []).append(item)
+                elif kind == "name":
+                    _, host, name = ev
+                    state["names"][host] = name
+                    for item in state["rows"].get(host, []):
+                        tree.set(item, "nombre", name)
+                elif kind == "progress":
+                    _, done, total = ev
+                    progress.config(maximum=total, value=done)
+                    status.config(text=f"{done} de {total} comprobaciones")
+                elif kind == "done":
+                    _, secs, cancelled = ev
+                    n_open = len(tree.get_children(""))
+                    n_hosts = len(state["rows"])
+                    status.config(text=("Detenido · " if cancelled else "") +
+                                  f"{n_open} abiertos en {n_hosts} equipos ({secs:.1f} s)")
+                    scan_btn.config(text="▶ Escanear")
+                    state["scanner"] = None
+                    sort_by("ip")
+                    return
+        except queue.Empty:
+            pass
+        win.after(100, poll)
+
+    def toggle_scan():
+        if state["scanner"] is not None:
+            state["scanner"].stop()
+            status.config(text="Deteniendo…")
+            return
+        try:
+            hosts = parse_targets(targets.get())
+            ports = parse_ports(ports_var.get())
+            timeout = float(timeout_var.get())
+            workers = int(workers_var.get())
+        except (ValueError, OSError, tk.TclError) as exc:
+            messagebox.showerror(APP_TITLE, f"Revisa los datos:\n{exc}", parent=win)
+            return
+        total = len(hosts) * len(ports)
+        if total > 200_000 and not messagebox.askyesno(
+                APP_TITLE, f"Son {total:,} comprobaciones y puede tardar bastante.\n¿Continuar?",
+                parent=win):
+            return
+        tree.delete(*tree.get_children(""))
+        state["names"].clear()
+        state["rows"].clear()
+        progress.config(maximum=total, value=0)
+        status.config(text=f"Escaneando {len(hosts)} equipos, {len(ports)} puertos…")
+        scan_btn.config(text="■ Detener")
+        sc = Scanner(hosts, ports, timeout, workers, banner_var.get(), dns_var.get())
+        state["scanner"] = sc
+        sc.start()
+        win.after(100, poll)
+
+    scan_btn.config(command=toggle_scan)
+    win.bind("<Return>", lambda e: toggle_scan())
+
+    def on_close():
+        if state["scanner"] is not None:
+            state["scanner"].stop()
+        win.destroy()
+
+    win.protocol("WM_DELETE_WINDOW", on_close)
+    if autostart:
+        win.after(200, toggle_scan)
+    return win
+
+
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        self.root.title(APP_NAME)
+        self.root.geometry("560x432")
+        self.root.minsize(480, 360)
+        self.root.configure(bg="#f2f4f7")
+        self.prefs = self.load_prefs()
+        self.current = None
+        self.current_hint = ""
+        self.category = tk.StringVar(value="Todas")
+        self.search = tk.StringVar()
+        self.action = tk.StringVar()
+        self.target = tk.StringVar()
+        self.extra = tk.StringVar()
+        self.only_favs = tk.BooleanVar(value=False)
+        self.build_ui()
+        self.refresh_list()
+        self.root.bind("<Control-f>", lambda e: self.search_entry.focus_set())
+        self.root.bind("<Control-c>", lambda e: self.copy_command())
+        self.root.bind("<Control-p>", lambda e: self.open_scanner())
+
+    def make_scrollable(self, parent):
+        """Devuelve un marco interior con barra de desplazamiento vertical."""
+        canvas = tk.Canvas(parent, highlightthickness=0, bg="#f2f4f7")
+        vbar = ttk.Scrollbar(parent, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=vbar.set)
+        vbar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        inner = ttk.Frame(canvas, padding=(6, 4))
+        win = canvas.create_window((0, 0), window=inner, anchor="nw")
+
+        inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+
+        def on_canvas_resize(event):
+            canvas.itemconfigure(win, width=event.width)
+            wrap = max(event.width - 25, 150)
+            self.summary_label.configure(wraplength=wrap)
+            self.target_hint.configure(wraplength=max(wrap - 90, 120))
+            self.warning_label.configure(wraplength=wrap)
+        canvas.bind("<Configure>", on_canvas_resize)
+
+        # Rueda del ratón (Linux usa Button-4/5) solo con el puntero encima.
+        def scroll(delta):
+            if canvas.yview() != (0.0, 1.0):
+                canvas.yview_scroll(delta, "units")
+        def bind_wheel(_e):
+            canvas.bind_all("<Button-4>", lambda e: scroll(-2))
+            canvas.bind_all("<Button-5>", lambda e: scroll(2))
+            canvas.bind_all("<MouseWheel>", lambda e: scroll(-1 if e.delta > 0 else 1))
+        def unbind_wheel(_e):
+            for seq in ("<Button-4>", "<Button-5>", "<MouseWheel>"):
+                canvas.unbind_all(seq)
+        canvas.bind("<Enter>", bind_wheel)
+        canvas.bind("<Leave>", unbind_wheel)
+        return inner
+
+    def load_prefs(self):
+        try:
+            return json.loads(DATA_FILE.read_text())
+        except Exception:
+            return {"favorites": [], "recent": []}
+
+    def save_prefs(self):
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        DATA_FILE.write_text(json.dumps(self.prefs, indent=2, ensure_ascii=False))
+
+    def build_ui(self):
+        style = ttk.Style()
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure("Treeview", rowheight=22, font=("Sans", 9))
+        style.configure("Treeview.Heading", font=("Sans", 10, "bold"))
+        style.configure("TButton", padding=(4, 2))
+
+        searchbar = ttk.Frame(self.root, padding=(6, 5))
+        searchbar.pack(fill="x")
+        ttk.Label(searchbar, text="Buscar").pack(side="left")
+        self.search_entry = ttk.Entry(searchbar, textvariable=self.search, width=14)
+        self.search_entry.pack(side="left", padx=(4, 8))
+        self.search_entry.bind("<KeyRelease>", lambda e: self.refresh_list())
+        ttk.Label(searchbar, text="Categoría").pack(side="left")
+        category_box = ttk.Combobox(searchbar, textvariable=self.category, values=CATEGORIES,
+                                    state="readonly", width=17)
+        category_box.pack(side="left", padx=4)
+        category_box.bind("<<ComboboxSelected>>", lambda e: self.refresh_list())
+        ttk.Checkbutton(searchbar, text="★ Favoritos", variable=self.only_favs,
+                        command=self.refresh_list).pack(side="left", padx=4)
+
+        panes = ttk.Panedwindow(self.root, orient="horizontal")
+        panes.pack(fill="both", expand=True, padx=6, pady=(0, 6))
+        left = ttk.Frame(panes, padding=3)
+        right_outer = ttk.Frame(panes)
+        panes.add(left, weight=0)
+        panes.add(right_outer, weight=1)
+        right = self.make_scrollable(right_outer)
+        ttk.Label(left, text="COMANDOS", font=("Sans", 9, "bold")).pack(anchor="w", pady=(0, 3))
+        self.listbox = tk.Listbox(left, width=13, font=("Monospace", 9), activestyle="dotbox",
+                                  exportselection=False, relief="flat", bg="white")
+        self.listbox.pack(fill="both", expand=True)
+        self.listbox.bind("<<ListboxSelect>>", self.select_command)
+        self.listbox.bind("<Double-Button-1>", self.on_activate)
+        self.listbox.bind("<Return>", self.on_activate)
+        self.listbox.bind("<KP_Enter>", self.on_activate)
+
+        # Barra de botones arriba
+        buttons = ttk.Frame(right)
+        buttons.pack(fill="x", pady=(0, 4))
+        ttk.Button(buttons, text="Copiar", command=self.copy_command).pack(side="left")
+        self.exec_button = ttk.Button(buttons, text="▶ Ejecutar", command=self.execute_in_terminal)
+        self.exec_button.pack(side="left", padx=4)
+        ttk.Button(buttons, text="Limpiar", command=self.clear_builder).pack(side="left")
+        self.light = tk.Label(buttons, text="●", font=("Sans", 15), fg="#9aa3ad", bg="#f2f4f7")
+        self.light.pack(side="left", padx=(8, 2))
+        self.light_text = tk.Label(buttons, text="", font=("Sans", 8, "bold"), fg="#5b6775", bg="#f2f4f7")
+        self.light_text.pack(side="left")
+        self.fav_button = ttk.Button(buttons, text="☆", width=3, command=self.toggle_favorite, state="disabled")
+        self.fav_button.pack(side="right")
+
+        # Título + nivel de riesgo en color
+        top = ttk.Frame(right)
+        top.pack(fill="x")
+        self.title_label = ttk.Label(top, text="Selecciona un comando", font=("Sans", 13, "bold"))
+        self.title_label.pack(side="left")
+        self.risk_label = tk.Label(top, text="", font=("Sans", 8, "bold"), fg="white",
+                                   bg="#f2f4f7", padx=5, pady=1)
+        self.risk_label.pack(side="left", padx=(8, 0))
+        self.summary_label = ttk.Label(right, text="Busca un comando o selecciona una categoría.",
+                                        wraplength=330, justify="left")
+        self.summary_label.pack(anchor="w", pady=(2, 3))
+        self.params_text = tk.Text(right, height=3, width=30, wrap="word", font=("Sans", 9),
+                                   relief="flat", bg="#e9eef3", padx=5, pady=3)
+        self.params_text.pack(fill="x", pady=(0, 3))
+        self.params_text.configure(state="disabled")
+
+        ttk.Separator(right).pack(fill="x", pady=3)
+        form = ttk.Frame(right)
+        form.pack(fill="x")
+        ttk.Label(form, text="Opciones").grid(row=0, column=0, sticky="w", padx=(0, 5), pady=1)
+        self.action_box = ttk.Combobox(form, textvariable=self.action, state="readonly", width=12)
+        self.action_box.grid(row=0, column=1, columnspan=2, sticky="ew", pady=1)
+        self.action_box.bind("<<ComboboxSelected>>", lambda e: self.update_preview())
+        ttk.Label(form, text="Argumento").grid(row=1, column=0, sticky="w", padx=(0, 5), pady=1)
+        self.target_entry = ttk.Entry(form, textvariable=self.target, width=10)
+        self.target_entry.grid(row=1, column=1, sticky="ew", pady=1)
+        self.target_entry.bind("<KeyRelease>", lambda e: self.update_preview())
+        self.target_entry.bind("<Return>", self.on_activate)
+        self.target_entry.bind("<KP_Enter>", self.on_activate)
+        browse_frame = ttk.Frame(form)
+        browse_frame.grid(row=1, column=2, sticky="w", padx=(3, 0), pady=1)
+        self.file_button = ttk.Button(browse_frame, text="📄…", width=3,
+                                      command=lambda: self.browse_path("file"))
+        self.dir_button = ttk.Button(browse_frame, text="📁…", width=3,
+                                     command=lambda: self.browse_path("dir"))
+        self.target_hint = ttk.Label(form, text="", foreground="#5b6775", font=("Sans", 8), wraplength=260)
+        self.target_hint.grid(row=2, column=1, columnspan=2, sticky="w")
+        ttk.Label(form, text="Extra").grid(row=3, column=0, sticky="w", padx=(0, 5), pady=1)
+        self.extra_entry = ttk.Entry(form, textvariable=self.extra, width=10)
+        self.extra_entry.grid(row=3, column=1, columnspan=2, sticky="ew", pady=1)
+        self.extra_entry.bind("<KeyRelease>", lambda e: self.update_preview())
+        self.extra_entry.bind("<Return>", self.on_activate)
+        self.extra_entry.bind("<KP_Enter>", self.on_activate)
+        form.columnconfigure(1, weight=1)
+        self.preview = tk.Text(right, height=2, width=30, wrap="char", font=("Monospace", 9, "bold"),
+                               bg="#e7f2e9", relief="flat", padx=5, pady=3)
+        self.preview.pack(fill="x", pady=(3, 2))
+        self.warning_label = ttk.Label(right, text="Revisa el comando antes de ejecutarlo.",
+                                       wraplength=330, foreground="#8b3b20", font=("Sans", 8))
+        self.warning_label.pack(anchor="w")
+
+    def refresh_list(self):
+        query = self.search.get().strip().lower()
+        cat = self.category.get()
+        self.filtered = []
+        self.listbox.delete(0, "end")
+        for item in COMMANDS:
+            if cat != "Todas" and item["cat"] != cat:
+                continue
+            if self.only_favs.get() and item["name"] not in self.prefs.get("favorites", []):
+                continue
+            haystack = " ".join([item["name"], item["cat"], item["summary"], item["params"]]).lower()
+            if query and query not in haystack:
+                continue
+            self.filtered.append(item)
+            star = "★ " if item["name"] in self.prefs.get("favorites", []) else ""
+            self.listbox.insert("end", f"{star}{item['name']}")
+            fg = MISSING_FG if self.missing_program(item) else LEVELS[risk_level(item)]["fg"]
+            self.listbox.itemconfig("end", fg=fg, selectbackground=fg, selectforeground="white")
+        if self.filtered:
+            self.listbox.selection_set(0)
+            self.show_item(self.filtered[0])
+        else:
+            self.current = None
+            self.title_label.configure(text="Sin resultados")
+            self.summary_label.configure(text="No hay comandos que coincidan con la búsqueda.")
+            self.fav_button.configure(state="disabled")
+
+    def select_command(self, _event=None):
+        sel = self.listbox.curselection()
+        if sel and sel[0] < len(self.filtered):
+            self.show_item(self.filtered[sel[0]])
+
+    def show_item(self, item):
+        self.current = item
+        self.title_label.configure(text=item["name"])
+        self.summary_label.configure(text=f"{item['cat']} · {item['summary']}")
+        self.params_text.configure(state="normal")
+        self.params_text.delete("1.0", "end")
+        self.params_text.insert("1.0", item["params"])
+        self.params_text.configure(state="disabled")
+        self.risk_label.configure(text=item["risk"], bg=LEVELS[risk_level(item)]["fg"])
+        is_fav = item["name"] in self.prefs.get("favorites", [])
+        self.fav_button.configure(text="★" if is_fav else "☆", state="normal")
+        b = item.get("builder", {})
+        actions = b.get("actions", [""])
+        self.action_box.configure(values=actions)
+        default = b.get("default", actions[0] if actions else "")
+        self.action.set(default)
+        self.target.set("")
+        self.extra.set("")
+        self.target_entry.configure(state="normal" if b.get("target") else "disabled")
+        self.update_target_label(b.get("target", ""))
+        self.update_browse_buttons(item)
+        self.exec_button.configure(text="▶ Abrir" if item.get("gui") else "▶ Ejecutar")
+        self.update_preview()
+
+    def update_target_label(self, label):
+        self.current_hint = label
+        self.target_hint.configure(text=label)
+
+    def update_browse_buttons(self, item):
+        cfg = BROWSE.get(item["name"])
+        kinds = cfg["kinds"] if cfg else ()
+        self.file_button.pack_forget()
+        self.dir_button.pack_forget()
+        if "file" in kinds:
+            self.file_button.pack(side="left")
+        if "dir" in kinds:
+            self.dir_button.pack(side="left", padx=(2, 0))
+
+    def _ask_zenity(self, kind, start, filetypes):
+        """Diálogo nativo GTK si zenity está disponible (Linux Mint lo trae)."""
+        zenity = shutil.which("zenity")
+        if not zenity:
+            return None
+        args = [zenity, "--file-selection", "--filename", start.rstrip("/") + "/",
+                "--title", "Seleccionar carpeta" if kind == "dir" else "Seleccionar archivo"]
+        if kind == "dir":
+            args.append("--directory")
+        for label, patterns in filetypes or []:
+            args.append(f"--file-filter={label} | {patterns}")
+        try:
+            res = subprocess.run(args, capture_output=True, text=True)
+        except OSError:
+            return None
+        # 0 = elegido, 1 = cancelado; cualquier otro código -> usar Tk.
+        if res.returncode == 0:
+            return res.stdout.strip()
+        if res.returncode == 1:
+            return ""
+        return None
+
+    def browse_path(self, kind):
+        if not self.current:
+            return
+        cfg = BROWSE.get(self.current["name"], {})
+        start = cfg.get("start") or self.prefs.get("last_dir") or str(Path.home())
+        if not os.path.isdir(start):
+            start = str(Path.home())
+        filetypes = cfg.get("filetypes") if kind == "file" else None
+
+        path = self._ask_zenity(kind, start, filetypes)
+        if path is None:  # sin zenity: diálogo de Tkinter
+            if kind == "dir":
+                path = filedialog.askdirectory(parent=self.root, initialdir=start,
+                                               title="Seleccionar carpeta", mustexist=True)
+            else:
+                path = filedialog.askopenfilename(parent=self.root, initialdir=start,
+                                                  title="Seleccionar archivo",
+                                                  filetypes=filetypes or [("Todos", "*")])
+        if not path:
+            return
+
+        self.prefs["last_dir"] = path if os.path.isdir(path) else os.path.dirname(path)
+        self.save_prefs()
+
+        b = self.current.get("builder", {})
+        if b.get("raw"):
+            # El argumento se inserta tal cual en el comando: entrecomillar aquí
+            # para que las rutas con espacios funcionen.
+            path = shlex.quote(path)
+        if cfg.get("append") and self.target.get().strip():
+            self.target.set(self.target.get().rstrip() + " " + path)
+        else:
+            self.target.set(path)
+        self.target_entry.icursor("end")
+        self.update_preview()
+
+    def missing_args(self):
+        """Devuelve cuántos argumentos faltan para el comando actual (0 = listo)."""
+        if not self.current:
+            return 0
+        rule = REQUIRED_ARGS.get(self.current["name"], 0)
+        if isinstance(rule, dict):
+            rule = rule.get(self.action.get().strip(), 0)
+        if not rule:
+            return 0
+        try:
+            given = len(shlex.split(self.target.get()))
+        except ValueError:  # comillas sin cerrar
+            given = len(self.target.get().split())
+        # También cuentan los argumentos escritos en "Extra" que no son opciones.
+        given += sum(1 for t in self.extra.get().split() if not t.startswith("-"))
+        return max(rule - given, 0)
+
+    def missing_program(self, item=None):
+        """Devuelve el paquete a instalar si el programa no está disponible."""
+        item = item or self.current
+        if not item:
+            return None
+        if item.get("internal"):
+            return None
+        cmd = item.get("cmd", item["name"]).split()[0]
+        if shutil.which(cmd):
+            return None
+        return item.get("pkg", cmd)
+
+    def update_light(self):
+        pkg = self.missing_program()
+        if pkg:
+            self.light.configure(fg="#c62828")
+            self.light_text.configure(fg="#c62828", text="No instalado")
+            self.target_hint.configure(foreground="#c62828",
+                                       text=f"Instálalo con: sudo apt install {pkg}")
+            self.exec_button.configure(state="disabled")
+            return
+        self.target_hint.configure(text=self.current_hint if self.current else "")
+        missing = self.missing_args()
+        if missing:
+            self.light.configure(fg="#c62828")
+            self.light_text.configure(fg="#c62828",
+                                      text="Falta argumento" if missing == 1 else f"Faltan {missing} argumentos")
+            self.target_hint.configure(foreground="#c62828")
+            self.exec_button.configure(state="disabled")
+        else:
+            self.light.configure(fg="#2e7d32")
+            self.light_text.configure(fg="#2e7d32", text="Listo")
+            self.target_hint.configure(foreground="#5b6775")
+            self.exec_button.configure(state="normal")
+
+    def update_preview(self):
+        if not self.current:
+            return
+        item = self.current
+        b = item.get("builder", {})
+        if item.get("internal") == "port_scanner":
+            ports = self.extra.get().strip() or self.action.get().strip() or "Habituales"
+            command = f"Escanear {self.target.get().strip() or local_network()} · puertos: {ports}"
+            self.preview.configure(state="normal")
+            self.preview.delete("1.0", "end")
+            self.preview.insert("1.0", command)
+            self.preview.configure(state="disabled")
+            self.update_light()
+            return
+        base = item.get("cmd", item["name"])
+        parts = []
+        if b.get("sudo"):
+            parts.append("sudo")
+        parts.append(base)
+        action = self.action.get().strip()
+        arg = self.target.get().strip()
+        if arg:
+            arg = arg if b.get("raw") else shlex.quote(arg)
+        if b.get("target_prefix"):
+            # p. ej. git -C <carpeta> status / cmake --build <carpeta> --parallel
+            if arg:
+                parts += [b["target_prefix"], arg]
+            if action:
+                parts.append(action)
+        else:
+            if action:
+                parts.append(action)
+            if arg:
+                parts.append(arg)
+        extra = self.extra.get().strip()
+        if extra:
+            parts.append(extra)
+        command = " ".join(parts)
+        self.preview.configure(state="normal")
+        self.preview.delete("1.0", "end")
+        self.preview.insert("1.0", command)
+        self.preview.configure(state="disabled")
+        self.update_light()
+
+    def toggle_favorite(self):
+        if not self.current:
+            return
+        favs = self.prefs.setdefault("favorites", [])
+        name = self.current["name"]
+        if name in favs:
+            favs.remove(name)
+        else:
+            favs.append(name)
+        self.save_prefs()
+        self.refresh_list()
+
+    def copy_command(self):
+        if not self.current:
+            return
+        command = self.preview.get("1.0", "end").strip()
+        if not command:
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(command)
+        self.root.update()
+        recent = self.prefs.setdefault("recent", [])
+        if command in recent:
+            recent.remove(command)
+        recent.insert(0, command)
+        self.prefs["recent"] = recent[:30]
+        self.save_prefs()
+        messagebox.showinfo(APP_NAME, "Comando copiado al portapapeles.\nNo se ha ejecutado.")
+
+    # Opciones que convierten un comando de consulta en uno que escribe o ejecuta.
+    RISKY_OPTIONS = {"-delete", "-exec", "-execdir", "-ok", "-okdir",
+                     "-fprint", "-fprint0", "-fprintf", "-fls", "-s", "--set",
+                     "-o", "-O", "--output", "--remote-name", "-X"}
+
+    def needs_confirmation(self, command):
+        """Los comandos de consulta se ejecutan sin preguntar, salvo que lo
+        escrito por el usuario pueda cambiar su efecto: redirecciones, tuberías,
+        encadenado de comandos, sustitución de órdenes, sudo añadido a mano u
+        opciones peligrosas (p. ej. find -delete, date -s)."""
+        if risk_level(self.current) != "read":
+            return True
+        user_text = f"{self.target.get()} {self.extra.get()}"
+        if "`" in user_text or "$(" in user_text:
+            return True
+        try:
+            lex = shlex.shlex(user_text, posix=True, punctuation_chars=True)
+            tokens = list(lex)
+        except ValueError:  # comillas sin cerrar
+            return True
+        # Operadores fuera de comillas: | > < ; & && ||...
+        if any(t and all(ch in "|&;<>()" for ch in t) for t in tokens):
+            return True
+        if tokens and tokens[0] == "sudo":
+            return True
+        if any(t in self.RISKY_OPTIONS or t.startswith("--set=") for t in tokens):
+            return True
+        return False
+
+    def on_activate(self, _event=None):
+        """Doble clic o Intro: igual que pulsar ▶ Ejecutar, con sus mismas
+        restricciones (semáforo rojo = no se ejecuta)."""
+        self.execute_in_terminal()
+        return "break"
+
+    def add_recent(self, command):
+        recent = self.prefs.setdefault("recent", [])
+        if command in recent:
+            recent.remove(command)
+        recent.insert(0, command)
+        self.prefs["recent"] = recent[:30]
+        self.save_prefs()
+
+    def launch_gui(self, command):
+        """Abre un programa gráfico sin terminal y sin shell (sin confirmación)."""
+        try:
+            args = shlex.split(command)
+        except ValueError as exc:
+            messagebox.showerror(APP_NAME, f"El comando no es válido:\n{exc}")
+            return
+        args = [os.path.expanduser(a) if a.startswith("~") else a for a in args]
+        try:
+            subprocess.Popen(args, start_new_session=True, cwd=str(Path.home()),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        except OSError as exc:
+            messagebox.showerror(APP_NAME, f"No se pudo abrir el programa:\n{exc}")
+            return
+        self.add_recent(command)
+
+    def execute_in_terminal(self):
+        if not self.current:
+            return
+        command = self.preview.get("1.0", "end").strip()
+        if not command:
+            return
+        if self.current.get("internal") == "port_scanner":
+            self.open_scanner(autostart=True)
+            return
+        if self.missing_program() or self.missing_args():
+            self.update_light()
+            if str(self.target_entry.cget("state")) != "disabled":
+                self.target_entry.focus_set()
+            return
+        if self.current.get("gui"):
+            self.launch_gui(command)
+            return
+
+        # Preferimos el terminal configurado por el sistema; después probamos
+        # terminales habituales de Linux Mint y otros escritorios Linux.
+        terminal = None
+        for candidate in ("x-terminal-emulator", "mate-terminal", "gnome-terminal", "xfce4-terminal", "xterm"):
+            terminal = shutil.which(candidate)
+            if terminal:
+                break
+        if not terminal:
+            messagebox.showerror(
+                APP_NAME,
+                "No se ha encontrado un emulador de terminal.\n"
+                "En Linux Mint puedes instalar uno con: sudo apt install mate-terminal"
+            )
+            return
+
+        risk = self.current.get("risk", "Ejecución de comando")
+        if not self.needs_confirmation(command):
+            confirmed = True
+        else:
+            confirmed = messagebox.askyesno(
+                "Confirmar ejecución",
+                "Se abrirá una ventana de terminal y se ejecutará este comando:\n\n"
+                f"{command}\n\n"
+                f"Alcance indicado: {risk}.\n\n"
+                "Comprueba que el comando y sus argumentos son correctos. ¿Continuar?"
+            )
+        if not confirmed:
+            return
+
+        # El comando se ejecuta dentro del terminal para permitir interacción
+        # normal con sudo, programas interactivos y procesos largos.
+        shell_script = f'''{command}
+result=$?
+printf '\\n\\033[1;36mProceso terminado. Código de salida: %s\\033[0m\\n' "$result"
+printf '\\nPulsa INTRO para cerrar esta ventana...'
+read -r _
+'''
+        try:
+            if terminal.endswith("mate-terminal"):
+                args = [terminal, "--", "bash", "-lc", shell_script]
+            elif terminal.endswith("gnome-terminal"):
+                args = [terminal, "--", "bash", "-lc", shell_script]
+            elif terminal.endswith("xfce4-terminal"):
+                args = [terminal, "--command", f"bash -lc {shlex.quote(shell_script)}"]
+            elif terminal.endswith("xterm"):
+                args = [terminal, "-e", "bash", "-lc", shell_script]
+            else:
+                args = [terminal, "-e", "bash", "-lc", shell_script]
+            subprocess.Popen(args, start_new_session=True)
+            recent = self.prefs.setdefault("recent", [])
+            if command in recent:
+                recent.remove(command)
+            recent.insert(0, command)
+            self.prefs["recent"] = recent[:30]
+            self.save_prefs()
+        except Exception as exc:
+            messagebox.showerror(APP_NAME, f"No se pudo abrir el terminal:\n{exc}")
+
+    def open_scanner(self, autostart=False):
+        """Abre el escáner de puertos con los datos del constructor si el
+        comando seleccionado es el escáner; si no, con su red y los habituales."""
+        targets = ports = None
+        if self.current and self.current.get("internal") == "port_scanner":
+            targets = self.target.get().strip() or None
+            ports = self.extra.get().strip() or self.action.get().strip() or None
+        else:
+            autostart = False
+        open_port_scanner(self.root, targets, ports, autostart)
+
+    def clear_builder(self):
+        if not self.current:
+            return
+        b = self.current.get("builder", {})
+        self.action.set(b.get("default", ""))
+        self.target.set("")
+        self.extra.set("")
+        self.update_preview()
+
+def main():
+    root = tk.Tk(className="linux-command-center")
+    App(root)
+    root.mainloop()
+
+if __name__ == "__main__":
+    main()
