@@ -85,7 +85,7 @@ pisen. Las listas (`favorites`, `recent`) se releen del disco antes de modificar
 - Opciones que mantienen la consulta pequeña (unos 1 100 tokens frente a 29 000) y sin capacidad de actuar: `--tools ""
   --strict-mcp-config --disable-slash-commands --setting-sources "" --exclude-dynamic-system-prompt-sections
   --no-session-persistence`. No usar `--bare`, porque no lee el inicio de sesión OAuth. `--setting-sources ""`
-  ignora el modelo configurado, así que el modelo se fija con `--model` (`AI_MODEL`).
+  ignora el modelo configurado, así que el modelo se fija con `--model` (`AI_MODEL` = Haiku 5.5, elegido por el usuario tras compararlo con Opus).
 - Respuesta estructurada con `--json-schema` (`AI_SCHEMA`) → `structured_output`: comando, explicación,
   riesgo, alternativas y catálogo (nombres de `COMMANDS` relacionados).
 - `use_ai_command()` crea una ficha temporal `ai=True, task=True` (nivel `ai`, turquesa): se ejecuta

@@ -839,7 +839,7 @@ NAMED_FONTS = ("TkDefaultFont", "TkTextFont", "TkFixedFont", "TkHeadingFont",
 # Asistente de IA: usa la orden `claude` (Claude Code) ya instalada y con la
 # sesión del usuario. Solo propone comandos; nunca los ejecuta por su cuenta.
 # =====================================================================
-AI_MODEL = "claude-opus-5-5"
+AI_MODEL = "claude-haiku-5-5"  # el usuario eligió Haiku: suficiente y gasta menos del plan
 AI_TIMEOUT = 120  # segundos
 AI_SCHEMA = {
     "type": "object",
