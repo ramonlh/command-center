@@ -25,6 +25,7 @@ fi
 
 mkdir -p "$APP_DIR" "$BIN_DIR" "$DESKTOP_DIR"
 install -m 755 "$SCRIPT_DIR/linux_command_center.py" "$APP_DIR/linux_command_center.py"
+install -m 644 "$SCRIPT_DIR/linux-command-center.png" "$APP_DIR/linux-command-center.png"
 
 cat > "$BIN_DIR/linux-command-center" <<EOF
 #!/usr/bin/env bash
@@ -39,10 +40,11 @@ Type=Application
 Name=Linux Command Center
 Comment=Biblioteca gráfica y constructor de comandos Linux
 Exec=$BIN_DIR/linux-command-center
-Icon=utilities-terminal
+Icon=$APP_DIR/linux-command-center.png
 Terminal=false
 Categories=System;Utility;
 StartupNotify=true
+StartupWMClass=Linux-command-center
 EOF
 chmod 644 "$DESKTOP_DIR/linux-command-center.desktop"
 

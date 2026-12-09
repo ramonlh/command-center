@@ -113,6 +113,24 @@ class CleanOutputTest(unittest.TestCase):
         raw = "\x1b[01;34mdir\x1b[0m\r\n10%\r50%\r100%\r\nab\x08c\r\n"
         self.assertEqual(lcc.clean_output(raw), "dir\n100%\nac")
 
+    def test_apt_download_progress_without_terminal(self):
+        # Salida real de apt dentro de `script` sin terminal (pty de 0×0).
+        raw = ("0% [Trabajando]\n               \nDes:1 http://x smartmontools [643 kB]\n\n"
+               "2% [1 smartmontools 14,1 kB/643 kB 2%]\n22% [1 smartmontools 180 kB]\n"
+               "                                       \n100% [Trabajando]\n                 \n"
+               "Descargados 643 kB en 1s (585 kB/s)\n")
+        self.assertEqual(lcc.clean_output(raw),
+                         "Des:1 http://x smartmontools [643 kB]\n\nDescargados 643 kB en 1s (585 kB/s)")
+        self.assertEqual(lcc.progress_of(raw), "100 %")
+
+    def test_apt_fancy_progress_bar(self):
+        # La barra de dpkg se dibuja aparte (ESC 7 … ESC 8): fuera del texto, al estado.
+        bar = "\x1b7\x1b[24;0f\x1b[42m\x1b[30mProgreso: [ 40%]\x1b[49m\x1b[39m [####......] \x1b8"
+        raw = "\x1b7\x1b[0;23r\x1b8\x1b[1AConfigurando a ...\r\n" + bar + "Configurando b ...\r\n"
+        self.assertEqual(lcc.clean_output(raw), "Configurando a ...\nConfigurando b ...")
+        self.assertEqual(lcc.progress_of(raw), "40 %")
+        self.assertEqual(lcc.progress_of("hola\n"), "")
+
 
 class ProcessTreeTest(unittest.TestCase):
     def test_terminate_tree_kills_script_children(self):
@@ -233,6 +251,31 @@ class ConfirmationTest(unittest.TestCase):
         # La IA dice «consulta» pero el comando escribe: se avisa igualmente.
         self.assertTrue(self.needs(None, item=ai("ls > a.txt", "consulta"), command="ls > a.txt"))
         self.assertTrue(self.needs(None, item=ai("rm -i a", "modifica"), command="rm -i a"))
+
+    def test_user_tasks(self):
+        def user(cmd, risk):
+            return lcc.user_task_item(dict(name="mi tarea", script=cmd, risk=risk))
+        self.assertFalse(self.needs(None, item=user("free -h", "Consulta"), command="free -h"))
+        # Dice «Consulta» pero el comando escribe: se avisa igualmente.
+        self.assertTrue(self.needs(None, item=user("ls > a.txt", "Consulta"), command="ls > a.txt"))
+        self.assertTrue(self.needs(None, item=user("rm -i a", "Modifica el sistema"), command="rm -i a"))
+
+
+class UserTaskTest(unittest.TestCase):
+    def test_item_shape(self):
+        item = lcc.user_task_item(dict(name=" copia ", cat="", script="cp -r @ARG@ ~/copia\n",
+                                       risk="raro", summary="", params="p"))
+        self.assertTrue(REQUIRED_KEYS <= item.keys())
+        self.assertEqual(item["name"], "copia")
+        self.assertEqual(item["cat"], lcc.USER_TASK_CAT)
+        self.assertEqual(item["risk"], "Modifica el sistema")  # riesgo desconocido: el prudente
+        self.assertEqual(lcc.risk_level(item), "task")
+        self.assertTrue(item["builder"]["target"])  # usa @ARG@: pide argumento
+        self.assertFalse(lcc.user_task_item(dict(name="x", script="")))
+        self.assertIsNone(lcc.user_task_item("basura"))
+
+    def test_risks_cover_ai_risks(self):
+        self.assertTrue(set(lcc.AI_RISK_TEXT.values()) <= set(lcc.TASK_RISKS))
 
 
 class ParsersTest(unittest.TestCase):

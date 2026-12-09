@@ -27,6 +27,8 @@ from pathlib import Path
 APP_NAME = "Linux Command Center"
 DATA_DIR = Path.home() / ".local" / "share" / "linux-command-center"
 DATA_FILE = DATA_DIR / "preferences.json"
+# Icono junto al .py (el instalador lo copia a la misma carpeta).
+ICON_FILE = Path(__file__).resolve().with_name("linux-command-center.png")
 
 COMMANDS = [
     # Archivos
@@ -904,7 +906,13 @@ Cómo responder:
 MAX_OUTPUT = 512 * 1024  # bytes finales del registro que se muestran
 _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]"      # CSI (colores, cursor)
                       r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"  # OSC (título)
-                      r"|\x1b[@-Z\\-_]")             # otras secuencias cortas
+                      r"|\x1b[@-Z\\-_78=>]")         # otras secuencias cortas
+# Línea de estado que se dibuja aparte (guardar cursor … restaurar), como la
+# barra «Progreso: [ 40%]» de apt: no forma parte del texto.
+_STATUS_RE = re.compile(r"\x1b7.*?\x1b8", re.S)
+# Progreso de descarga de apt («45% [2 paquete 1 MB/3 MB]»): sin un terminal
+# de verdad cada actualización ocupa una línea.
+_APT_PROGRESS_RE = re.compile(r"^\d+% \[.*\]\s*$")
 
 
 def descendants(pid):
@@ -946,7 +954,7 @@ def clean_output(raw):
     """Convierte el registro de `script` en texto legible: quita la cabecera
     y el pie de `script`, los códigos de color y resuelve los retornos de carro
     (barras de progreso) quedándose con lo último escrito en cada línea."""
-    text = _ANSI_RE.sub("", raw).replace("\r\n", "\n")
+    text = _ANSI_RE.sub("", _STATUS_RE.sub("", raw)).replace("\r\n", "\n")
     lines = []
     for line in text.split("\n"):
         if "\r" in line:
@@ -954,6 +962,10 @@ def clean_output(raw):
         while re.search(r"[^\x08]\x08", line):  # retroceso: borra el carácter anterior
             line = re.sub(r"[^\x08]\x08", "", line, count=1)
         line = line.replace("\b", "")
+        if line and not line.strip():
+            continue  # espacios que solo borraban la línea anterior
+        if lines and _APT_PROGRESS_RE.match(lines[-1]):
+            lines.pop()  # se queda solo el último progreso
         lines.append(line)
     if lines and lines[0].startswith("Script ") and "COMMAND=" in lines[0]:
         lines = lines[1:]
@@ -964,6 +976,19 @@ def clean_output(raw):
     while lines and not lines[-1].strip():
         lines.pop()
     return "\n".join(lines)
+
+def progress_of(raw):
+    """Último porcentaje de avance que se ve en la salida (barra de apt o
+    línea de descarga), o "" si no hay."""
+    best, pos = "", -1
+    for m in _STATUS_RE.finditer(raw):
+        pct = re.search(r"(\d+)\s*%", _ANSI_RE.sub("", m.group()))
+        if pct:
+            best, pos = pct.group(1) + " %", m.start()
+    for m in re.finditer(r"(?:^|[\r\n])(\d+)% \[", raw):
+        if m.start() > pos:
+            best, pos = m.group(1) + " %", m.start()
+    return best
 
 def risk_level(item, kind=True):
     """Nivel para el color. Con kind=False se ignora si es programa gráfico o
@@ -1067,7 +1092,47 @@ def command_may_write(command):
 # Agrupar la lista por categoría (orden estable dentro de cada una).
 COMMANDS.sort(key=lambda c: c["cat"])
 
-CATEGORIES = ["Todas"] + sorted({c["cat"] for c in COMMANDS})
+def category_names():
+    """Categorías del combo (incluye las de las tareas creadas por el usuario)."""
+    return ["Todas"] + sorted({c["cat"] for c in COMMANDS})
+
+CATEGORIES = category_names()
+
+# =====================================================================
+# Tareas propias (creadas desde una respuesta de la IA o editadas a mano).
+# Se guardan en prefs como "user_tasks" y se añaden a COMMANDS al arrancar.
+# =====================================================================
+USER_TASK_CAT = "Mis tareas"
+TASK_RISKS = ["Consulta", "Consulta o modifica", "Modifica el sistema",
+              "Peligroso: puede borrar o romper algo"]
+
+def user_task_item(data):
+    """Ficha (como las de TASKS) para una tarea guardada; None si no es válida."""
+    if not isinstance(data, dict):
+        return None
+    name = str(data.get("name") or "").strip()
+    script = str(data.get("script") or "").strip()
+    if not name or not script:
+        return None
+    risk = data.get("risk") if data.get("risk") in TASK_RISKS else "Modifica el sistema"
+    return dict(cat=str(data.get("cat") or "").strip() or USER_TASK_CAT, name=name,
+                user=True, task=True, needs={},
+                summary=str(data.get("summary") or "").strip() or name,
+                params=str(data.get("params") or "").strip(),
+                example=script.splitlines()[0], risk=risk, script=script,
+                kids=str(data.get("kids") or "").strip(),
+                builder=dict(actions=[""], default="",
+                             target="Argumento (sustituye a @ARG@)" if "@ARG@" in script else ""))
+
+def apt_has_package(pkg):
+    """True si apt puede instalar el paquete (está en algún repositorio)."""
+    try:
+        out = subprocess.run(["apt-cache", "policy", pkg], capture_output=True, text=True,
+                             timeout=15, env=dict(os.environ, LC_ALL="C")).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return True  # no se puede comprobar: que lo intente apt y muestre su error
+    m = re.search(r"Candidate:\s*(\S+)", out)
+    return bool(m) and m.group(1) != "(none)"
 
 # =====================================================================
 # Escáner de puertos integrado
@@ -1506,7 +1571,14 @@ class App:
         self.root.geometry("900x880")
         self.root.minsize(560, 480)
         self.root.configure(bg="#f2f4f7")
+        try:  # icono de la ventana (y de sus ventanas secundarias)
+            self.icon = tk.PhotoImage(file=str(ICON_FILE))
+            self.root.iconphoto(True, self.icon)
+        except tk.TclError:
+            pass
         self.prefs = self.load_prefs()
+        self.restore_geometry()
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.current = None
         self.current_hint = ""
         self.category = tk.StringVar(value="Todas")
@@ -1525,6 +1597,9 @@ class App:
         self.run = None  # ejecución cuya salida se muestra en «Resultado»
         self.tmpdir = tempfile.mkdtemp(prefix="lcc-")
         atexit.register(shutil.rmtree, self.tmpdir, ignore_errors=True)
+        self.category_box = None
+        self.task_win = None
+        self.apply_user_tasks()
         self.build_ui()
         self.apply_text_scale(save=False)
         self.refresh_list()
@@ -1536,7 +1611,42 @@ class App:
         self.root.bind("<Control-KP_Subtract>", lambda e: self.step_text_scale(-1))
         self.root.bind("<Control-p>", lambda e: self.open_scanner())
         self.root.bind("<Control-i>", lambda e: self.open_ai())
+        # Si se instaló en un terminal sin captura, al volver a la ventana se
+        # comprueba de nuevo si ya está instalado.
+        self.root.bind("<FocusIn>", lambda e: self.update_light()
+                       if self.install_button.winfo_ismapped() else None)
         self.ai_win = None
+
+    def restore_geometry(self):
+        """Pone la ventana con el tamaño y la posición de la última vez, si
+        siguen cabiendo en la pantalla (p. ej. tras quitar un monitor)."""
+        m = re.fullmatch(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", str(self.prefs.get("geometry", "")))
+        if m:
+            w, h, x, y = map(int, m.groups())
+            sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+            w, h = min(max(w, 560), sw), min(max(h, 480), sh)
+            x, y = min(max(x, 0), sw - w), min(max(y, 0), sh - h)
+            self.root.geometry(f"{w}x{h}+{x}+{y}")
+        if self.prefs.get("zoomed"):
+            try:
+                self.root.attributes("-zoomed", True)
+            except tk.TclError:
+                pass
+
+    def on_close(self):
+        """Al cerrar: guarda tamaño y posición (si está maximizada, solo eso,
+        para que al desmaximizar vuelva al tamaño normal anterior)."""
+        try:
+            zoomed = bool(self.root.attributes("-zoomed"))
+            self.prefs["zoomed"] = zoomed
+            keys = ["zoomed"]
+            if not zoomed and self.root.wm_state() == "normal":
+                self.prefs["geometry"] = self.root.geometry()
+                keys.append("geometry")
+            self.save_prefs(*keys)
+        except (tk.TclError, OSError):
+            pass
+        self.root.destroy()
 
     def F(self, family, size, weight="normal"):
         """Fuente con nombre que crece o encoge con el tamaño de texto elegido."""
@@ -1663,8 +1773,9 @@ class App:
         self.search_entry.pack(side="left", padx=(4, 8))
         self.search_entry.bind("<KeyRelease>", lambda e: self.refresh_list())
         ttk.Label(searchbar, text="Categoría").pack(side="left")
-        category_box = ttk.Combobox(searchbar, textvariable=self.category, values=CATEGORIES,
-                                    state="readonly", width=17)
+        category_box = self.category_box = ttk.Combobox(
+            searchbar, textvariable=self.category, values=category_names(),
+            state="readonly", width=17)
         category_box.pack(side="left", padx=4)
         category_box.bind("<<ComboboxSelected>>", lambda e: self.refresh_list())
         ttk.Checkbutton(searchbar, text="★ Favoritos", variable=self.only_favs,
@@ -1720,8 +1831,13 @@ class App:
         self.light.pack(side="left", padx=(8, 2))
         self.light_text = tk.Label(buttons, text="", font=self.F("Sans", 8, "bold"), fg="#5b6775", bg="#f2f4f7")
         self.light_text.pack(side="left")
+        # Solo visible si falta el programa: lo instala con apt (pide confirmación).
+        self.install_button = ttk.Button(buttons, text="⬇ Instalar", command=self.install_missing,
+                                         cursor="hand2")
         self.fav_button = ttk.Button(buttons, text="☆", width=3, command=self.toggle_favorite, state="disabled")
         self.fav_button.pack(side="right")
+        # Solo visible en sugerencias de la IA (guardar) y en tareas propias (editar).
+        self.task_button = ttk.Button(buttons, text="✎ Editar", command=self.edit_current_task)
 
         # Título + nivel de riesgo en color
         top = ttk.Frame(right)
@@ -1782,6 +1898,9 @@ class App:
         self.preview = tk.Text(right, height=2, width=30, wrap="char", font=self.F("Monospace", 9, "bold"),
                                bg="#e7f2e9", relief="flat", padx=5, pady=3)
         self.preview.pack(fill="x", pady=(3, 2))
+        # Las sugerencias de la IA se pueden retocar a mano antes de ejecutarlas.
+        self.preview.bind("<KeyRelease>", self.on_preview_edit)
+        self.preview.bind("<<Paste>>", lambda e: self.root.after_idle(self.on_preview_edit))
         self.warning_label = ttk.Label(right, text="Revisa el comando antes de ejecutarlo.",
                                        wraplength=330, foreground="#8b3b20", font=self.F("Sans", 8))
         self.warning_label.pack(anchor="w")
@@ -1811,6 +1930,11 @@ class App:
         self.output.pack(side="left", fill="both", expand=True)
         self.output.configure(state="disabled", inactiveselectbackground="#4a6785",
                               selectbackground="#4a6785", selectforeground="white")
+        # Línea final que marca el fin de la ejecución (colores legibles sobre fondo oscuro).
+        end_font = self.F("Monospace", 9, "bold")
+        for tag, color in (("end_ok", "#81c784"), ("end_error", "#ef9a9a"),
+                           ("end_warn", "#ffcc80"), ("end_stop", "#b0bec5")):
+            self.output.tag_configure(tag, foreground=color, font=end_font, spacing1=6)
         # Se puede seleccionar con el ratón aunque sea de solo lectura.
         self.output.bind("<Button-1>", lambda e: self.output.focus_set())
         self.output.bind("<Control-a>", lambda e: (self.output.tag_add("sel", "1.0", "end-1c"), "break")[1])
@@ -1847,14 +1971,13 @@ class App:
             if levels is not None and risk_level(item) not in levels:
                 continue
             haystack = " ".join([item["name"], item["cat"], item["summary"], item["params"],
-                                 KIDS.get(item["name"], "")]).lower()
+                                 KIDS.get(item["name"], ""), item.get("kids", "")]).lower()
             if query and query not in haystack:
                 continue
             self.filtered.append(item)
             star = "★ " if item["name"] in self.prefs.get("favorites", []) else ""
             self.listbox.insert("end", f"{star}{item['name']}")
-            fg = MISSING_FG if self.missing_program(item) else LEVELS[risk_level(item)]["fg"]
-            self.listbox.itemconfig("end", fg=fg, selectbackground=fg, selectforeground="white")
+            self.color_list_item("end", item)
         if self.filtered:
             self.listbox.selection_set(0)
             self.show_item(self.filtered[0])
@@ -1864,6 +1987,10 @@ class App:
             self.summary_label.configure(text="No hay comandos que coincidan con la búsqueda.")
             self.kids_label.configure(text="")
             self.fav_button.configure(state="disabled")
+
+    def color_list_item(self, index, item):
+        fg = MISSING_FG if self.missing_program(item) else LEVELS[risk_level(item)]["fg"]
+        self.listbox.itemconfig(index, fg=fg, selectbackground=fg, selectforeground="white")
 
     def select_command(self, _event=None):
         sel = self.listbox.curselection()
@@ -1882,11 +2009,17 @@ class App:
         kids = KIDS.get(item["name"], "") or item.get("kids", "")
         self.kids_label.configure(text=kids)
         risk_text = (f"IA · {item['risk']}" if item.get("ai") else
+                     f"Mi tarea · {item['risk']}" if item.get("user") else
                      f"Tarea · {item['risk']}" if item.get("task") else item["risk"])
         self.risk_label.configure(text=risk_text, bg=LEVELS[risk_level(item)]["fg"])
         is_fav = item["name"] in self.prefs.get("favorites", [])
         self.fav_button.configure(text="★" if is_fav else "☆",
                                   state="disabled" if item.get("ai") else "normal")
+        if item.get("ai") or item.get("user"):
+            self.task_button.configure(text="💾 Guardar como tarea" if item.get("ai") else "✎ Editar")
+            self.task_button.pack(side="right", padx=(0, 4), before=self.fav_button)
+        else:
+            self.task_button.pack_forget()
         b = item.get("builder", {})
         actions = b.get("actions", [""])
         self.action_box.configure(values=actions)
@@ -2000,28 +2133,33 @@ class App:
 
     def missing_program(self, item=None):
         """Devuelve el paquete a instalar si el programa no está disponible."""
+        missing = self.missing_packages(item)
+        return missing[0] if missing else None
+
+    def missing_packages(self, item=None):
+        """Paquetes apt que faltan para el comando o la tarea (sin repetir)."""
         item = item or self.current
-        if not item:
-            return None
-        if item.get("internal"):
-            return None
+        if not item or item.get("internal"):
+            return []
         if item.get("task"):
-            return next((pkg for prog, pkg in item.get("needs", {}).items()
-                         if not shutil.which(prog)), None)
+            pkgs = [pkg for prog, pkg in item.get("needs", {}).items() if not shutil.which(prog)]
+            return list(dict.fromkeys(pkgs))
         cmd = item.get("cmd", item["name"]).split()[0]
         if shutil.which(cmd):
-            return None
-        return item.get("pkg", cmd)
+            return []
+        return [item.get("pkg", cmd)]
 
     def update_light(self):
-        pkg = self.missing_program()
-        if pkg:
+        pkgs = self.missing_packages()
+        if pkgs:
             self.light.configure(fg="#c62828")
             self.light_text.configure(fg="#c62828", text="No instalado")
             self.target_hint.configure(foreground="#c62828",
-                                       text=f"Instálalo con: sudo apt install {pkg}")
+                                       text=f"Instálalo con: sudo apt install {' '.join(pkgs)}")
             self.exec_button.configure(state="disabled")
+            self.install_button.pack(side="left", padx=(6, 0), after=self.light_text)
             return
+        self.install_button.pack_forget()
         self.target_hint.configure(text=self.current_hint if self.current else "")
         missing = self.missing_args()
         if missing:
@@ -2035,6 +2173,61 @@ class App:
             self.light_text.configure(fg="#2e7d32", text="Listo")
             self.target_hint.configure(foreground="#5b6775")
             self.exec_button.configure(state="normal")
+
+    def install_missing(self):
+        """Botón ⬇ Instalar: instala con apt los paquetes que faltan (con confirmación)."""
+        item = self.current
+        pkgs = self.missing_packages(item)
+        if not pkgs:
+            self.update_light()
+            return
+        # apt-cache puede tardar unos segundos: se consulta en otro hilo para
+        # que la ventana no se quede congelada.
+        job = dict(unknown=None, status=(self.out_status.cget("text"), self.out_status.cget("fg")))
+        def worker():
+            job["unknown"] = [p for p in pkgs if not apt_has_package(p)]
+        threading.Thread(target=worker, daemon=True).start()
+        self.install_button.configure(state="disabled")
+        self.out_status.configure(text="⏳ Buscando en los repositorios de apt…", fg="#b86e00")
+        self.root.after(100, lambda: self.install_checked(item, pkgs, job))
+
+    def install_checked(self, item, pkgs, job):
+        """Sigue a install_missing cuando termina la consulta a apt."""
+        if job["unknown"] is None:
+            self.root.after(100, lambda: self.install_checked(item, pkgs, job))
+            return
+        self.install_button.configure(state="normal")
+        if self.out_status.cget("text").startswith("⏳ Buscando"):
+            self.out_status.configure(text=job["status"][0], fg=job["status"][1])
+        if self.current is not item:
+            return  # se ha elegido otra ficha mientras tanto
+        unknown = job["unknown"]
+        if unknown:
+            messagebox.showwarning(
+                APP_NAME,
+                f"No se encuentra en los repositorios de apt: {', '.join(unknown)}.\n\n"
+                "Prueba a actualizar la lista de paquetes (sudo apt update) o instálalo "
+                "desde el Gestor de software o desde la web del programa.")
+            return
+        # Sin terminal nadie puede contestar a las preguntas de configuración
+        # de algunos paquetes (debconf): se usan sus respuestas por omisión.
+        apt = "sudo apt install -y " if self.show_terminal.get() else \
+              "sudo env DEBIAN_FRONTEND=noninteractive apt install -y "
+        command = apt + " ".join(shlex.quote(p) for p in pkgs)
+        what = "el paquete" if len(pkgs) == 1 else "los paquetes"
+        self.run_shell(command, confirm=True,
+                       scope=f"Instala {what} {', '.join(pkgs)} en el sistema",
+                       on_done=lambda code: self.after_install(item, code))
+
+    def after_install(self, item, code):
+        """Al terminar la instalación: quita el gris de la lista y actualiza el semáforo."""
+        for i, it in enumerate(self.filtered):
+            self.color_list_item(i, it)
+        if self.current is item:
+            self.update_light()
+        if code == "0" and not self.missing_packages(item):
+            self.out_status.configure(text=f"✔ Instalado: ya puedes usar «{item['name']}»",
+                                      fg="#2e7d32")
 
     def update_preview(self):
         if not self.current:
@@ -2081,9 +2274,34 @@ class App:
         self.preview.configure(state="normal", height=min(max(lines, 2), 12))
         self.preview.delete("1.0", "end")
         self.preview.insert("1.0", command)
-        self.preview.configure(state="disabled")
+        editable = bool(self.current and self.current.get("ai"))
+        if editable:
+            self.preview.configure(bg="white", highlightthickness=1, highlightcolor="#00838f",
+                                   highlightbackground="#80cbc4", cursor="xterm")
+            self.warning_label.configure(
+                text="✎ Puedes editar el comando aquí antes de ejecutarlo. Revísalo bien.")
+        else:
+            self.preview.configure(state="disabled", bg="#e7f2e9", highlightthickness=0,
+                                   cursor="")
+            self.warning_label.configure(text="Revisa el comando antes de ejecutarlo.")
         self.update_light()
         self.fit_panel()
+
+    def on_preview_edit(self, _event=None):
+        """Edición a mano de una sugerencia de la IA: lo escrito pasa a ser el
+        comando que se ejecuta y el que se guarda como tarea."""
+        item = self.current
+        if not item or not item.get("ai"):
+            return
+        command = self.preview.get("1.0", "end-1c").strip()
+        if command == item["script"]:
+            return
+        item["script"] = item["example"] = command
+        lines = command.count("\n") + 1
+        if int(self.preview.cget("height")) != min(max(lines, 2), 12):
+            self.preview.configure(height=min(max(lines, 2), 12))
+            self.fit_panel()
+        self.update_light()
 
     def toggle_favorite(self):
         if not self.current:
@@ -2123,15 +2341,15 @@ class App:
           READ_ONLY_ACTIONS y sin nada en «Extra»;
         - si lo escrito a mano puede cambiar su efecto (redirecciones, encadenado,
           sustitución de órdenes, sudo, opciones como find -delete o date -s);
-        - sugerencias de la IA: según el riesgo que indica y, aunque diga
-          «consulta», si el propio comando contiene algo que escribe."""
+        - sugerencias de la IA y tareas propias: según el riesgo que indican y,
+          aunque digan «consulta», si el propio comando contiene algo que escribe."""
         item = self.current
         level = risk_level(item, kind=False)
         if level == "write":
             return True
         if self.text_may_write(f"{self.target.get()} {self.extra.get()}"):
             return True
-        if item.get("ai") and command_may_write(command):
+        if (item.get("ai") or item.get("user")) and command_may_write(command):
             return True
         if level == "mixed":
             safe = READ_ONLY_ACTIONS.get(item["name"], ())
@@ -2202,10 +2420,26 @@ class App:
         path = os.path.join(self.tmpdir, "askpass.sh")
         if not os.path.exists(path):
             with open(path, "w") as f:
-                f.write("#!/bin/sh\nexec zenity --password "
+                # --attach une el diálogo a la ventana de la app (LCC_ATTACH) para
+                # que salga delante de ella y no quede escondido detrás.
+                f.write("#!/bin/sh\nexec zenity --password --modal "
+                        "${LCC_ATTACH:+--attach=$LCC_ATTACH} "
                         "--title='Linux Command Center: contraseña de administrador'\n")
             os.chmod(path, 0o700)
         return path
+
+    def window_xid(self):
+        """Identificador X de la ventana de la app que está delante (la que ve el
+        gestor de ventanas: el padre de winfo_id), o "" si no se puede saber."""
+        widget = self.root.focus_get()
+        win = widget.winfo_toplevel() if widget else self.root
+        try:
+            out = subprocess.run(["xwininfo", "-children", "-id", hex(win.winfo_id())],
+                                 capture_output=True, text=True, timeout=3).stdout
+        except (OSError, subprocess.TimeoutExpired, tk.TclError):
+            return ""
+        m = re.search(r"Parent window id: (0x[0-9a-fA-F]+)", out)
+        return m.group(1) if m else ""
 
     def execute_in_terminal(self):
         if not self.current:
@@ -2230,6 +2464,15 @@ class App:
         name = self.current["name"]
         fullscreen = (name in FULLSCREEN
                       or self.current.get("cmd", name).split()[0] in FULLSCREEN)
+        self.run_shell(command, fullscreen=fullscreen,
+                       quiet=bool(self.current.get("builder", {}).get("quiet_errors")),
+                       confirm=self.needs_confirmation(command),
+                       scope=self.current.get("risk", "Ejecución de comando"))
+
+    def run_shell(self, command, fullscreen=False, quiet=False, confirm=False, scope="",
+                  on_done=None):
+        """Ejecuta la orden (con terminal o sin él) y sigue su salida en «Resultado».
+        on_done(código) se llama al terminar si se ha podido seguir la ejecución."""
         capture = bool(shutil.which("script")) and not fullscreen
         uses_sudo = re.search(r"(^|[\s;&|(])sudo\b", command) is not None
         # Sin terminal solo si se puede capturar la salida y, si hay sudo,
@@ -2252,14 +2495,14 @@ class App:
                 )
                 return
 
-        if self.needs_confirmation(command):
+        if confirm:
             where = ("Se ejecutará en segundo plano, sin ventana de terminal;\n"
                      "la salida aparecerá en «Resultado».") if hidden else \
                     "Se abrirá una ventana de terminal y se ejecutará."
             if not messagebox.askyesno(
                     "Confirmar ejecución",
                     f"{where}\n\n{command}\n\n"
-                    f"Alcance indicado: {self.current.get('risk', 'Ejecución de comando')}.\n\n"
+                    f"Alcance indicado: {scope or 'Ejecución de comando'}.\n\n"
                     "Comprueba que el comando y sus argumentos son correctos. ¿Continuar?"):
                 return
 
@@ -2276,6 +2519,7 @@ class App:
             env = dict(os.environ, SHELL="/bin/bash")
             if uses_sudo:
                 env["SUDO_ASKPASS"] = self.askpass()
+                env["LCC_ATTACH"] = self.window_xid()
             try:
                 proc = subprocess.Popen(["script", "-qefc", inner, log], env=env,
                                         cwd=str(Path.home()), start_new_session=True,
@@ -2286,7 +2530,8 @@ class App:
                 return
             self.add_recent(command)
             self.run = dict(command=command, log=log, rc=rc, size=-1, id=None, proc=proc,
-                            quiet=bool(self.current.get("builder", {}).get("quiet_errors")))
+                            quiet=quiet, on_done=on_done,
+                            start=time.time())
             self.set_output(f"$ {command}\n", "⏳ En curso (sin terminal)…", "#b86e00")
             self.stop_button.configure(state="normal")
             self.poll_output()
@@ -2316,7 +2561,8 @@ read -r _
         self.add_recent(command)
         if capture:
             self.run = dict(command=command, log=log, rc=rc, size=-1, id=None, proc=None,
-                            quiet=bool(self.current.get("builder", {}).get("quiet_errors")))
+                            quiet=quiet, on_done=on_done,
+                            start=time.time())
             self.set_output(f"$ {command}\n" + (f"[{note}]\n" if note else ""),
                             "⏳ En curso…", "#b86e00")
             self.poll_output()
@@ -2328,12 +2574,15 @@ read -r _
             self.set_output(f"$ {command}\n\n{why}", "En el terminal", "#5b6775")
 
     # ----- Cuadro «Resultado» -----
-    def set_output(self, text, status="", color="#5b6775", keep_view=False):
+    def set_output(self, text, status="", color="#5b6775", keep_view=False, footer=None):
+        """footer=(texto, etiqueta): línea final resaltada (fin de la ejecución)."""
         at_end = self.output.yview()[1] >= 0.999
         top = self.output.yview()[0]
         self.output.configure(state="normal")
         self.output.delete("1.0", "end")
         self.output.insert("1.0", text)
+        if footer:
+            self.output.insert("end-1c", ("" if text.endswith("\n") else "\n") + footer[0], footer[1])
         self.output.configure(state="disabled")
         if keep_view and not at_end:
             self.output.yview_moveto(top)
@@ -2386,7 +2635,10 @@ read -r _
             body = clean_output(raw)
             if size > MAX_OUTPUT:
                 body = "[… se muestran solo las últimas líneas …]\n" + body.split("\n", 1)[-1]
-            status, color = "⏳ En curso…", "#b86e00"
+            status, color, footer = "⏳ En curso…", "#b86e00", None
+            pct = progress_of(raw)
+            if pct:
+                status = f"⏳ En curso… {pct}"
             if done:
                 if proc:
                     code = str(proc.returncode)
@@ -2402,10 +2654,18 @@ read -r _
                     status, color = "⚠ Terminado: se saltaron carpetas sin permiso", "#b86e00"
                 if run.get("stopped"):
                     status, color = "■ Detenido", "#5b6775"
-            self.set_output(f"$ {run['command']}\n{body}", status, color, keep_view=True)
+                tag = {"#2e7d32": "end_ok", "#c62828": "end_error",
+                       "#b86e00": "end_warn"}.get(color, "end_stop")
+                secs = int(time.time() - run.get("start", time.time()))
+                took = f"{secs} s" if secs < 60 else f"{secs // 60} min {secs % 60:02d} s"
+                footer = (f"──── {status} · {time.strftime('%H:%M:%S')} · duró {took} ────", tag)
+            self.set_output(f"$ {run['command']}\n{body}", status, color, keep_view=True,
+                            footer=footer)
         if done:
             self.run = None
             self.stop_button.configure(state="disabled")
+            if run.get("on_done"):
+                run["on_done"](code)
         else:
             run["id"] = self.root.after(300, self.poll_output)
 
@@ -2613,6 +2873,9 @@ read -r _
                 use.bind("<Double-Button-1>", lambda e: self.run_ai_command(question, cmd, item, risk))
                 ttk.Button(bar, text="Copiar", command=lambda: self.ai_copy(cmd)
                            ).pack(side="left", padx=6)
+                ttk.Button(bar, text="💾 Guardar como tarea",
+                           command=lambda: self.save_ai_as_task(question, cmd, item, risk)
+                           ).pack(side="left")
                 t.window_create("end", window=bar)
                 t.insert("end", "\n")
 
@@ -2670,6 +2933,179 @@ read -r _
             self.listbox.see(i)
         self.show_item(item)
         self.root.lift()
+
+    # ----- Tareas propias -----
+    def apply_user_tasks(self):
+        """Pone en COMMANDS las tareas propias guardadas en prefs (user_tasks)."""
+        COMMANDS[:] = [c for c in COMMANDS if not c.get("user")]
+        taken = {c["name"] for c in COMMANDS}
+        saved = self.prefs.get("user_tasks", [])
+        for data in saved if isinstance(saved, list) else []:
+            item = user_task_item(data)
+            if item and item["name"] not in taken:
+                COMMANDS.append(item)
+                taken.add(item["name"])
+        COMMANDS.sort(key=lambda c: c["cat"])
+        if self.category_box:
+            names = category_names()
+            self.category_box.configure(values=names)
+            if self.category.get() not in names:
+                self.category.set("Todas")
+
+    def save_ai_as_task(self, question, cmd, item, risk):
+        """Abre el editor de tareas con los datos de una sugerencia de la IA."""
+        question = question.strip()
+        self.open_task_editor(dict(
+            name=question.rstrip("?.!¿¡ ")[:40].strip(),
+            cat=USER_TASK_CAT,
+            summary=question[:1].upper() + question[1:],
+            params=(item.get("explicacion") or "").strip(),
+            risk=AI_RISK_TEXT.get(risk, "Modifica el sistema"),
+            script=cmd, kids=""), parent=self.ai_win)
+
+    def edit_current_task(self):
+        """Botón de la ficha: guarda la sugerencia de la IA o edita la tarea propia."""
+        item = self.current
+        if not item:
+            return
+        if item.get("ai"):
+            question = item["summary"]
+            self.open_task_editor(dict(
+                name=question.rstrip("?.!¿¡ ")[:40].strip(), cat=USER_TASK_CAT,
+                summary=question[:1].upper() + question[1:], params=item["params"],
+                risk=item["risk"], script=item["script"], kids=""))
+        elif item.get("user"):
+            self.open_task_editor(item, original=item["name"])
+
+    def open_task_editor(self, data, original=None, parent=None):
+        """Ventana para crear (original=None) o editar una tarea propia."""
+        if self.task_win and self.task_win.winfo_exists():
+            self.task_win.destroy()
+        parent = parent if parent and parent.winfo_exists() else self.root
+        win = self.task_win = tk.Toplevel(parent)
+        win.title(("Editar tarea" if original else "Guardar como tarea") + " · " + APP_NAME)
+        win.geometry("640x640")
+        win.configure(bg="#f2f4f7")
+        win.transient(parent)
+        form = ttk.Frame(win, padding=10)
+        form.pack(fill="both", expand=True)
+        form.columnconfigure(1, weight=1)
+        row = 0
+
+        def label(text, hint=""):
+            nonlocal row
+            ttk.Label(form, text=text, font=self.F("Sans", 9, "bold")).grid(
+                row=row, column=0, sticky="nw", padx=(0, 8), pady=(6, 0))
+            if hint:
+                ttk.Label(form, text=hint, foreground="#5b6775", font=self.F("Sans", 8)).grid(
+                    row=row + 1, column=1, sticky="w")
+
+        def entry(text, value, hint=""):
+            nonlocal row
+            label(text, hint)
+            var = tk.StringVar(value=value)
+            ttk.Entry(form, textvariable=var).grid(row=row, column=1, sticky="ew", pady=(6, 0))
+            row += 2 if hint else 1
+            return var
+
+        def text_box(text, value, height, hint="", mono=False, grow=False):
+            nonlocal row
+            label(text, hint)
+            box = tk.Text(form, height=height, wrap="none" if mono else "word", relief="flat",
+                          bg="white", padx=6, pady=4, undo=True,
+                          font=self.F("Monospace" if mono else "Sans", 10 if mono else 9))
+            box.insert("1.0", value)
+            box.grid(row=row, column=1, sticky="nsew", pady=(6, 0))
+            if grow:
+                form.rowconfigure(row, weight=1)
+            row += 2 if hint else 1
+            return box
+
+        name = entry("Nombre", data.get("name", ""), "Aparece en la lista; no puede repetirse.")
+        label("Categoría", "Elige una o escribe una nueva.")
+        cat = tk.StringVar(value=data.get("cat") or USER_TASK_CAT)
+        cats = sorted({c["cat"] for c in COMMANDS} | {USER_TASK_CAT})
+        ttk.Combobox(form, textvariable=cat, values=cats).grid(row=row, column=1, sticky="ew", pady=(6, 0))
+        row += 2
+        summary = entry("Qué hace", data.get("summary", ""))
+        params = text_box("Descripción", data.get("params", ""), 4)
+        kids = text_box("Explicado fácil", data.get("kids", ""), 2, "Opcional: explicación sencilla.")
+        label("Alcance", "Si puede modificar algo, se pedirá confirmación antes de ejecutarla.")
+        risk = tk.StringVar(value=data.get("risk") if data.get("risk") in TASK_RISKS
+                            else "Modifica el sistema")
+        ttk.Combobox(form, textvariable=risk, values=TASK_RISKS, state="readonly").grid(
+            row=row, column=1, sticky="ew", pady=(6, 0))
+        row += 2
+        script = text_box("Comando", data.get("script", ""), 6,
+                          "Bash; puede tener varias líneas. Escribe @ARG@ donde quieras "
+                          "pedir un argumento al ejecutarla.", mono=True, grow=True)
+
+        def collect():
+            return dict(name=name.get().strip(), cat=cat.get().strip() or USER_TASK_CAT,
+                        summary=summary.get().strip(),
+                        params=params.get("1.0", "end").strip(),
+                        kids=kids.get("1.0", "end").strip(),
+                        risk=risk.get(), script=script.get("1.0", "end").strip())
+
+        def save():
+            d = collect()
+            if not d["name"] or not d["script"]:
+                messagebox.showerror(APP_NAME, "La tarea necesita un nombre y un comando.", parent=win)
+                return
+            if d["name"] != original and any(c["name"] == d["name"] for c in COMMANDS):
+                messagebox.showerror(APP_NAME, f"Ya hay un comando o tarea llamado «{d['name']}».",
+                                     parent=win)
+                return
+            check = subprocess.run(["bash", "-n"], input=d["script"], capture_output=True, text=True)
+            if check.returncode:
+                messagebox.showerror(APP_NAME, "El comando tiene un error de sintaxis:\n\n"
+                                     + check.stderr.strip(), parent=win)
+                return
+            self.store_user_task(d, original)
+            win.destroy()
+
+        def delete():
+            if messagebox.askyesno(APP_NAME, f"¿Borrar la tarea «{original}»?", parent=win):
+                self.store_user_task(None, original)
+                win.destroy()
+
+        buttons = ttk.Frame(win, padding=(10, 0, 10, 10))
+        buttons.pack(fill="x")
+        ttk.Button(buttons, text="💾 Guardar", style="Run.TButton", command=save).pack(side="right")
+        ttk.Button(buttons, text="Cancelar", command=win.destroy).pack(side="right", padx=6)
+        if original:
+            ttk.Button(buttons, text="🗑 Borrar tarea", command=delete).pack(side="left")
+        win.bind("<Escape>", lambda e: win.destroy())
+
+    def store_user_task(self, data, original=None):
+        """Guarda (data) o borra (data=None) una tarea propia y la muestra en la lista."""
+        # Se parte de lo guardado por si otra ventana ha cambiado las tareas.
+        tasks = [t for t in self.load_prefs().get("user_tasks", []) if isinstance(t, dict)]
+        names = [t.get("name") for t in tasks]
+        if original in names:
+            i = names.index(original)
+            if data:
+                tasks[i] = data
+            else:
+                del tasks[i]
+        elif data:
+            tasks.append(data)
+        self.prefs["user_tasks"] = tasks
+        keys = ["user_tasks"]
+        # Los favoritos van por nombre: se renombran o se quitan con la tarea.
+        new_name = data["name"] if data else None
+        favs = self.load_prefs().get("favorites", [])
+        if original and original in favs and original != new_name:
+            favs = [new_name if f == original else f for f in favs if new_name or f != original]
+            self.prefs["favorites"] = favs
+            keys.append("favorites")
+        self.save_prefs(*keys)
+        self.apply_user_tasks()
+        item = next((c for c in COMMANDS if data and c["name"] == data["name"]), None)
+        if item:
+            self.open_from_ai(item)
+        else:
+            self.refresh_list()
 
     def open_scanner(self, autostart=False):
         """Abre el escáner de puertos con los datos del constructor si el

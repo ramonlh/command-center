@@ -9,8 +9,11 @@ Todo el texto de la interfaz y los comentarios están en **español**; mantenerl
 
 - `linux_command_center.py` — **toda** la aplicación en un único archivo (≈1600 líneas). Es la versión actual.
 - `instalar.sh` — instala en `~/.local/share/linux-command-center/`, crea el lanzador
-  `~/.local/bin/linux-command-center` y el `.desktop`. Solo copia el `.py`: cualquier archivo nuevo
+  `~/.local/bin/linux-command-center` y el `.desktop`. Solo copia el `.py` y el icono: cualquier archivo nuevo
   que necesite la app debe añadirse aquí.
+- `linux-command-center.png` — icono (256×256). Lo carga la app (`ICON_FILE`, junto al `.py`) y lo usa el
+  `.desktop`; el instalador lo copia. Se regenera con `herramientas/crear_icono.py` (necesita Pillow, solo
+  para desarrollo).
 - `LEEME.md` — documentación para el usuario final.
 - `tests/test_catalog.py` — comprobaciones de coherencia del catálogo y de los parsers del escáner.
 - `linux-command-center/` — **versión antigua** (560 líneas, distinta política de ejecución).
@@ -27,7 +30,8 @@ python3 -m py_compile linux_command_center.py   # comprobación rápida de sinta
 
 Requisitos: `python3-tk`; `zenity` opcional (diálogo de archivos nativo, con respaldo en `filedialog`).
 Preferencias del usuario: `~/.local/share/linux-command-center/preferences.json` (`favorites`, `recent`,
-`show_terminal`, `text_scale`, `last_dir`). Guardar siempre con `self.save_prefs("clave", ...)`: solo
+`show_terminal`, `text_scale`, `last_dir`, `geometry`, `zoomed`). `restore_geometry()` / `on_close()`
+(WM_DELETE_WINDOW) guardan y recuperan tamaño y posición de la ventana principal. Guardar siempre con `self.save_prefs("clave", ...)`: solo
 escribe esas claves sobre lo que haya en disco (escritura atómica), para que varias ventanas abiertas no se
 pisen. Las listas (`favorites`, `recent`) se releen del disco antes de modificarlas.
 
@@ -68,11 +72,15 @@ pisen. Las listas (`favorites`, `recent`) se releen del disco antes de modificar
 7. **Cuadro «Resultado»** — `execute_in_terminal` envuelve la orden con `script -qefc … <log>` dentro del
    terminal (sigue siendo un pty: sudo y colores funcionan) y escribe el código de salida en `<log>.rc`.
    `poll_output` lee el log cada 300 ms y `clean_output` quita cabecera/pie de `script`, códigos ANSI,
-   `\r` y retrocesos. Los programas de `FULLSCREEN` no se capturan. Temporales en `self.tmpdir` (se borra al salir).
+   `\r` y retrocesos. Al terminar, `poll_output` añade una línea final resaltada (`set_output(footer=…)`,
+   etiquetas `end_ok/end_error/end_warn/end_stop`) con el estado, la hora y la duración (`run["start"]`).
+   Los programas de `FULLSCREEN` no se capturan. Temporales en `self.tmpdir` (se borra al salir).
    Casilla **Ver terminal** (`self.show_terminal`, guardada en prefs como `show_terminal`): desmarcada, la orden
    se lanza directamente con `Popen(["script", "-qefc", ...])`, sin terminal y con stdin vacío. El fin se
    detecta con `proc.poll()` en vez del `.rc`. Si hay `sudo`, se define una función `sudo() { command sudo -A ...; }`
    y `SUDO_ASKPASS` apunta a un ayudante zenity escrito en `self.tmpdir`; sin zenity se usa el terminal.
+   El diálogo se une a la ventana de la app con `zenity --modal --attach=$LCC_ATTACH` (`window_xid()`: padre de
+   `winfo_id` según `xwininfo`; `wm_frame()` no sirve, da el marco del gestor) para que no quede detrás.
    **■ Detener** usa `terminate_tree()`: los hijos de `script` están en otra sesión y no reciben la señal del
    padre, así que se mandan a todos los descendientes (leídos de `/proc`) y, al cabo de 1 s, SIGKILL.
    El panel derecho está dentro de un Canvas desplazable; `fit_panel()` le da como mínimo todo el alto visible,
@@ -90,7 +98,26 @@ pisen. Las listas (`favorites`, `recent`) se releen del disco antes de modificar
 - Respuesta estructurada con `--json-schema` (`AI_SCHEMA`) → `structured_output`: comando, explicación,
   riesgo, alternativas y catálogo (nombres de `COMMANDS` relacionados).
 - `use_ai_command()` crea una ficha temporal `ai=True, task=True` (nivel `ai`, turquesa): se ejecuta
-  como una tarea, **siempre pide confirmación** (`needs_confirmation`) y no admite favoritos.
+  como una tarea, pide confirmación según `needs_confirmation` y no admite favoritos.
+  Su vista previa es **editable** (`show_preview` la deja en `normal`; `on_preview_edit` copia lo escrito a
+  `item["script"]`/`example`). `execute_in_terminal` lee siempre el texto de la vista previa, así que la
+  confirmación se decide sobre el comando ya editado.
+
+## Instalar lo que falta y tareas propias
+
+- Botón **⬇ Instalar** (`install_missing`): visible solo si `missing_packages()` no está vacío. Comprueba en un hilo
+  (`install_checked` sondea el resultado) con `apt_has_package()` (`apt-cache policy`, `LC_ALL=C`) y ejecuta `sudo apt install -y …` con `run_shell(...,
+  confirm=True, on_done=...)`. `run_shell` es la parte de `execute_in_terminal` que no depende de la ficha;
+  `on_done(código)` se llama desde `poll_output` al terminar (solo si hay captura). Sin terminal se usa
+  `sudo env DEBIAN_FRONTEND=noninteractive apt …` (nadie puede contestar a debconf).
+- Progreso: `clean_output` quita la línea de estado de apt (`ESC 7 … ESC 8`, `_STATUS_RE`) y deja solo la última
+  línea de descarga «NN% […]»; `progress_of()` extrae el porcentaje y `poll_output` lo pone en el estado.
+- **Tareas propias**: prefs `user_tasks` (lista de dicts: name, cat, summary, params, kids, risk, script).
+  `user_task_item()` las convierte en fichas `task=True, user=True` (color de tarea, etiqueta «Mi tarea»);
+  `apply_user_tasks()` las mete en `COMMANDS` al arrancar y tras guardar, y actualiza el combo de categorías
+  (`category_names()`). Se crean con «💾 Guardar como tarea» (respuesta de la IA o ficha turquesa) y se editan
+  o borran con «✎ Editar» (`open_task_editor`, valida con `bash -n`; `store_user_task` renombra/quita favoritos).
+  `needs_confirmation` les aplica `command_may_write()` igual que a la IA. `risk` ∈ `TASK_RISKS`.
 
 ## Fuentes y tamaño de texto
 
@@ -124,7 +151,7 @@ pisen. Las listas (`favorites`, `recent`) se releen del disco antes de modificar
 - **Nueva categoría**: basta con usar un `cat` nuevo.
 - **Nueva herramienta interna**: seguir el patrón de `internal="port_scanner"` (casos especiales en
   `update_preview`, `execute_in_terminal` y `open_scanner`).
-- Mantener un solo archivo `.py` salvo que se decida lo contrario (el instalador copia solo ese).
+- Mantener un solo archivo `.py` salvo que se decida lo contrario (el instalador copia solo ese y el icono).
 - Tras cambios relevantes, actualizar `LEEME.md`.
 - **Siempre, después de cada cambio en la app**: ejecutar `./instalar.sh </dev/null` para actualizar los
   lanzadores. El menú y el icono anclado en el panel de Cinnamon (grouped-window-list) usan el mismo
