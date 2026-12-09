@@ -1424,7 +1424,7 @@ class App:
             self.fit_panel()
             wrap = max(event.width - 25, 150)
             self.summary_label.configure(wraplength=wrap)
-            self.kids_label.configure(wraplength=wrap - 12)
+            self.kids_label.configure(wraplength=wrap - 30)
             self.target_hint.configure(wraplength=max(wrap - 90, 120))
             self.warning_label.configure(wraplength=wrap)
         canvas.bind("<Configure>", on_canvas_resize)
@@ -1548,10 +1548,18 @@ class App:
                                    relief="flat", bg="#e9eef3", padx=5, pady=3)
         self.params_text.pack(fill="x", pady=(0, 3))
         self.params_text.configure(state="disabled")
-        self.kids_label = tk.Label(right, text="", justify="left", anchor="w", wraplength=320,
-                                   font=("Sans", 9), bg="#fff6d6", fg="#4a3b00",
-                                   padx=6, pady=4)
-        self.kids_label.pack(fill="x", pady=(0, 3))
+        # «Explicado fácil»: recuadro amarillo con barra lateral y letra grande.
+        kids_box = tk.Frame(right, bg="#ffe9a8", highlightthickness=1,
+                            highlightbackground="#e0b400")
+        kids_box.pack(fill="x", pady=(2, 5))
+        tk.Frame(kids_box, bg="#f2a900", width=6).pack(side="left", fill="y")
+        kids_body = tk.Frame(kids_box, bg="#ffe9a8")
+        kids_body.pack(side="left", fill="both", expand=True, padx=8, pady=6)
+        tk.Label(kids_body, text="🧒 Explicado fácil", font=("Sans", 11, "bold"),
+                 bg="#ffe9a8", fg="#7a4f00", anchor="w").pack(fill="x")
+        self.kids_label = tk.Label(kids_body, text="", justify="left", anchor="w", wraplength=320,
+                                   font=("Sans", 12), bg="#ffe9a8", fg="#3d2e00")
+        self.kids_label.pack(fill="x", pady=(2, 0))
 
         ttk.Separator(right).pack(fill="x", pady=3)
         form = ttk.Frame(right)
@@ -1666,7 +1674,7 @@ class App:
         self.params_text.insert("1.0", item["params"])
         self.params_text.configure(state="disabled")
         kids = KIDS.get(item["name"], "")
-        self.kids_label.configure(text=f"🧒 Explicado fácil: {kids}" if kids else "")
+        self.kids_label.configure(text=kids)
         risk_text = f"Tarea · {item['risk']}" if item.get("task") else item["risk"]
         self.risk_label.configure(text=risk_text, bg=LEVELS[risk_level(item)]["fg"])
         is_fav = item["name"] in self.prefs.get("favorites", [])
