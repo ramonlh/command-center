@@ -21,6 +21,7 @@ import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
+import tkinter.font as tkfont
 from pathlib import Path
 
 APP_NAME = "Linux Command Center"
@@ -827,6 +828,12 @@ LEVEL_FILTERS = [
 # así que no se copia al cuadro de resultado.
 FULLSCREEN = {"top", "htop", "picocom", "ssh"}
 
+# Tamaños de texto (botones A− A A+): factor que multiplica todas las fuentes.
+TEXT_SCALES = [("small", "A−", 0.9), ("normal", "A", 1.0), ("large", "A+", 1.2)]
+NAMED_FONTS = ("TkDefaultFont", "TkTextFont", "TkFixedFont", "TkHeadingFont",
+               "TkMenuFont", "TkCaptionFont", "TkSmallCaptionFont", "TkIconFont",
+               "TkTooltipFont")
+
 MAX_OUTPUT = 512 * 1024  # bytes finales del registro que se muestran
 _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]"      # CSI (colores, cursor)
                       r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"  # OSC (título)
@@ -1391,14 +1398,50 @@ class App:
         self.only_favs = tk.BooleanVar(value=False)
         self.level_filter = tk.StringVar(value="all")
         self.show_terminal = tk.BooleanVar(value=self.prefs.get("show_terminal", True))
+        self.fonts = []  # (fuente, tamaño base) para cambiar el tamaño de todo a la vez
+        for name in NAMED_FONTS:
+            font = tkfont.nametofont(name)
+            self.fonts.append((font, font.cget("size")))
+        self.text_scale = tk.StringVar(value=self.prefs.get("text_scale", "normal"))
         self.run = None  # ejecución cuya salida se muestra en «Resultado»
         self.tmpdir = tempfile.mkdtemp(prefix="lcc-")
         atexit.register(shutil.rmtree, self.tmpdir, ignore_errors=True)
         self.build_ui()
+        self.apply_text_scale(save=False)
         self.refresh_list()
         self.root.bind("<Control-f>", lambda e: self.search_entry.focus_set())
-        self.root.bind("<Control-c>", lambda e: self.copy_command())
+        self.root.bind("<Control-c>", self.on_ctrl_c)
+        self.root.bind("<Control-plus>", lambda e: self.step_text_scale(1))
+        self.root.bind("<Control-KP_Add>", lambda e: self.step_text_scale(1))
+        self.root.bind("<Control-minus>", lambda e: self.step_text_scale(-1))
+        self.root.bind("<Control-KP_Subtract>", lambda e: self.step_text_scale(-1))
         self.root.bind("<Control-p>", lambda e: self.open_scanner())
+
+    def F(self, family, size, weight="normal"):
+        """Fuente con nombre que crece o encoge con el tamaño de texto elegido."""
+        font = tkfont.Font(family=family, size=size, weight=weight)
+        self.fonts.append((font, size))
+        return font
+
+    def apply_text_scale(self, save=True):
+        factor = dict((k, f) for k, _t, f in TEXT_SCALES).get(self.text_scale.get(), 1.0)
+        for font, base in self.fonts:
+            # Los tamaños negativos de Tk son píxeles: se conserva el signo.
+            size = round(abs(base) * factor) or 1
+            font.configure(size=size if base > 0 else -size)
+        ttk.Style().configure("Treeview", rowheight=round(22 * factor))
+        if save:
+            self.prefs["text_scale"] = self.text_scale.get()
+            self.save_prefs()
+        if hasattr(self, "fit_panel"):
+            self.fit_panel()
+
+    def step_text_scale(self, delta):
+        keys = [k for k, _t, _f in TEXT_SCALES]
+        i = keys.index(self.text_scale.get()) if self.text_scale.get() in keys else 1
+        self.text_scale.set(keys[max(0, min(len(keys) - 1, i + delta))])
+        self.apply_text_scale()
+        return "break"
 
     def make_scrollable(self, parent):
         """Devuelve un marco interior con barra de desplazamiento vertical."""
@@ -1464,11 +1507,11 @@ class App:
             style.theme_use("clam")
         except tk.TclError:
             pass
-        style.configure("Treeview", rowheight=22, font=("Sans", 9))
-        style.configure("Treeview.Heading", font=("Sans", 10, "bold"))
+        style.configure("Treeview", rowheight=22, font=self.F("Sans", 9))
+        style.configure("Treeview.Heading", font=self.F("Sans", 10, "bold"))
         style.configure("TButton", padding=(4, 2))
         # Botón Ejecutar destacado: verde, negrita y más grande.
-        style.configure("Run.TButton", font=("Sans", 11, "bold"), padding=(12, 5),
+        style.configure("Run.TButton", font=self.F("Sans", 11, "bold"), padding=(12, 5),
                         foreground="white", background="#2e7d32",
                         bordercolor="#1b5e20", lightcolor="#43a047", darkcolor="#1b5e20")
         style.map("Run.TButton",
@@ -1495,10 +1538,17 @@ class App:
         for key, text, _levels, color in LEVEL_FILTERS:
             tk.Radiobutton(filters, text=text, value=key, variable=self.level_filter,
                            indicatoron=0, command=self.refresh_list,
-                           font=("Sans", 9, "bold"), fg=color, selectcolor="#dfe6ee",
+                           font=self.F("Sans", 9, "bold"), fg=color, selectcolor="#dfe6ee",
                            activeforeground=color, bg="#f2f4f7", relief="raised",
                            offrelief="flat", bd=1, padx=7, pady=1, cursor="hand2"
                            ).pack(side="left", padx=1)
+        for key, text, _factor in reversed(TEXT_SCALES):
+            tk.Radiobutton(filters, text=text, value=key, variable=self.text_scale,
+                           indicatoron=0, command=self.apply_text_scale,
+                           font=self.F("Sans", 9, "bold"), fg="#2b3440", selectcolor="#dfe6ee",
+                           bg="#f2f4f7", relief="raised", offrelief="flat", bd=1,
+                           padx=6, pady=1, cursor="hand2").pack(side="right", padx=1)
+        ttk.Label(filters, text="Tamaño").pack(side="right", padx=(0, 4))
 
         panes = ttk.Panedwindow(self.root, orient="horizontal")
         panes.pack(fill="both", expand=True, padx=6, pady=(0, 6))
@@ -1507,8 +1557,8 @@ class App:
         panes.add(left, weight=0)
         panes.add(right_outer, weight=1)
         right = self.make_scrollable(right_outer)
-        ttk.Label(left, text="COMANDOS", font=("Sans", 9, "bold")).pack(anchor="w", pady=(0, 3))
-        self.listbox = tk.Listbox(left, width=24, font=("Monospace", 9), activestyle="dotbox",
+        ttk.Label(left, text="COMANDOS", font=self.F("Sans", 9, "bold")).pack(anchor="w", pady=(0, 3))
+        self.listbox = tk.Listbox(left, width=24, font=self.F("Monospace", 9), activestyle="dotbox",
                                   exportselection=False, relief="flat", bg="white")
         self.listbox.pack(fill="both", expand=True)
         self.listbox.bind("<<ListboxSelect>>", self.select_command)
@@ -1526,9 +1576,9 @@ class App:
         ttk.Button(buttons, text="Limpiar", command=self.clear_builder).pack(side="left", padx=(4, 0))
         ttk.Checkbutton(buttons, text="Ver terminal", variable=self.show_terminal,
                         command=self.save_show_terminal).pack(side="left", padx=(10, 0))
-        self.light = tk.Label(buttons, text="●", font=("Sans", 15), fg="#9aa3ad", bg="#f2f4f7")
+        self.light = tk.Label(buttons, text="●", font=self.F("Sans", 15), fg="#9aa3ad", bg="#f2f4f7")
         self.light.pack(side="left", padx=(8, 2))
-        self.light_text = tk.Label(buttons, text="", font=("Sans", 8, "bold"), fg="#5b6775", bg="#f2f4f7")
+        self.light_text = tk.Label(buttons, text="", font=self.F("Sans", 8, "bold"), fg="#5b6775", bg="#f2f4f7")
         self.light_text.pack(side="left")
         self.fav_button = ttk.Button(buttons, text="☆", width=3, command=self.toggle_favorite, state="disabled")
         self.fav_button.pack(side="right")
@@ -1536,15 +1586,15 @@ class App:
         # Título + nivel de riesgo en color
         top = ttk.Frame(right)
         top.pack(fill="x")
-        self.title_label = ttk.Label(top, text="Selecciona un comando", font=("Sans", 13, "bold"))
+        self.title_label = ttk.Label(top, text="Selecciona un comando", font=self.F("Sans", 13, "bold"))
         self.title_label.pack(side="left")
-        self.risk_label = tk.Label(top, text="", font=("Sans", 8, "bold"), fg="white",
+        self.risk_label = tk.Label(top, text="", font=self.F("Sans", 8, "bold"), fg="white",
                                    bg="#f2f4f7", padx=5, pady=1)
         self.risk_label.pack(side="left", padx=(8, 0))
         self.summary_label = ttk.Label(right, text="Busca un comando o selecciona una categoría.",
                                         wraplength=330, justify="left")
         self.summary_label.pack(anchor="w", pady=(2, 3))
-        self.params_text = tk.Text(right, height=3, width=30, wrap="word", font=("Sans", 9),
+        self.params_text = tk.Text(right, height=3, width=30, wrap="word", font=self.F("Sans", 9),
                                    relief="flat", bg="#e9eef3", padx=5, pady=3)
         self.params_text.pack(fill="x", pady=(0, 3))
         self.params_text.configure(state="disabled")
@@ -1555,10 +1605,10 @@ class App:
         tk.Frame(kids_box, bg="#f2a900", width=6).pack(side="left", fill="y")
         kids_body = tk.Frame(kids_box, bg="#ffe9a8")
         kids_body.pack(side="left", fill="both", expand=True, padx=8, pady=6)
-        tk.Label(kids_body, text="🧒 Explicado fácil", font=("Sans", 11, "bold"),
+        tk.Label(kids_body, text="🧒 Explicado fácil", font=self.F("Sans", 11, "bold"),
                  bg="#ffe9a8", fg="#7a4f00", anchor="w").pack(fill="x")
         self.kids_label = tk.Label(kids_body, text="", justify="left", anchor="w", wraplength=320,
-                                   font=("Sans", 12), bg="#ffe9a8", fg="#3d2e00")
+                                   font=self.F("Sans", 12), bg="#ffe9a8", fg="#3d2e00")
         self.kids_label.pack(fill="x", pady=(2, 0))
 
         ttk.Separator(right).pack(fill="x", pady=3)
@@ -1580,7 +1630,7 @@ class App:
                                       command=lambda: self.browse_path("file"))
         self.dir_button = ttk.Button(browse_frame, text="📁…", width=3,
                                      command=lambda: self.browse_path("dir"))
-        self.target_hint = ttk.Label(form, text="", foreground="#5b6775", font=("Sans", 8), wraplength=260)
+        self.target_hint = ttk.Label(form, text="", foreground="#5b6775", font=self.F("Sans", 8), wraplength=260)
         self.target_hint.grid(row=2, column=1, columnspan=2, sticky="w")
         ttk.Label(form, text="Extra").grid(row=3, column=0, sticky="w", padx=(0, 5), pady=1)
         self.extra_entry = ttk.Entry(form, textvariable=self.extra, width=10)
@@ -1589,28 +1639,28 @@ class App:
         self.extra_entry.bind("<Return>", self.on_activate)
         self.extra_entry.bind("<KP_Enter>", self.on_activate)
         form.columnconfigure(1, weight=1)
-        self.preview = tk.Text(right, height=2, width=30, wrap="char", font=("Monospace", 9, "bold"),
+        self.preview = tk.Text(right, height=2, width=30, wrap="char", font=self.F("Monospace", 9, "bold"),
                                bg="#e7f2e9", relief="flat", padx=5, pady=3)
         self.preview.pack(fill="x", pady=(3, 2))
         self.warning_label = ttk.Label(right, text="Revisa el comando antes de ejecutarlo.",
-                                       wraplength=330, foreground="#8b3b20", font=("Sans", 8))
+                                       wraplength=330, foreground="#8b3b20", font=self.F("Sans", 8))
         self.warning_label.pack(anchor="w")
 
         out_head = ttk.Frame(right)
         out_head.pack(fill="x", pady=(8, 2))
-        ttk.Label(out_head, text="Resultado", font=("Sans", 9, "bold")).pack(side="left")
-        self.out_status = tk.Label(out_head, text="", font=("Sans", 8, "bold"),
+        ttk.Label(out_head, text="Resultado", font=self.F("Sans", 9, "bold")).pack(side="left")
+        self.out_status = tk.Label(out_head, text="", font=self.F("Sans", 8, "bold"),
                                    fg="#5b6775", bg="#f2f4f7")
         self.out_status.pack(side="left", padx=6)
         ttk.Button(out_head, text="Borrar", command=self.clear_output).pack(side="right")
         self.stop_button = ttk.Button(out_head, text="■ Detener", command=self.stop_running,
                                       state="disabled")
         self.stop_button.pack(side="right", padx=(0, 4))
-        ttk.Button(out_head, text="📋 Copiar resultado",
+        ttk.Button(out_head, text="📋 Copiar",
                    command=self.copy_output).pack(side="right", padx=(0, 4))
         out_box = ttk.Frame(right)
         out_box.pack(fill="both", expand=True)
-        self.output = tk.Text(out_box, height=8, width=30, wrap="none", font=("Monospace", 9),
+        self.output = tk.Text(out_box, height=8, width=30, wrap="none", font=self.F("Monospace", 9),
                               bg="#1e2329", fg="#e6e6e6", insertbackground="#e6e6e6",
                               relief="flat", padx=5, pady=4)
         out_y = ttk.Scrollbar(out_box, orient="vertical", command=self.output.yview)
@@ -1619,7 +1669,22 @@ class App:
         out_y.pack(side="right", fill="y")
         out_x.pack(side="bottom", fill="x")
         self.output.pack(side="left", fill="both", expand=True)
-        self.output.configure(state="disabled")
+        self.output.configure(state="disabled", inactiveselectbackground="#4a6785",
+                              selectbackground="#4a6785", selectforeground="white")
+        # Se puede seleccionar con el ratón aunque sea de solo lectura.
+        self.output.bind("<Button-1>", lambda e: self.output.focus_set())
+        self.output.bind("<Control-a>", lambda e: (self.output.tag_add("sel", "1.0", "end-1c"), "break")[1])
+        out_menu = tk.Menu(self.output, tearoff=0)
+        out_menu.add_command(label="Copiar selección", command=lambda: self.copy_output(only_selection=True))
+        out_menu.add_command(label="Copiar todo", command=lambda: self.copy_output(only_selection=False))
+        out_menu.add_separator()
+        out_menu.add_command(label="Seleccionar todo",
+                             command=lambda: self.output.tag_add("sel", "1.0", "end-1c"))
+        def out_popup(event):
+            has_sel = bool(self.output.tag_ranges("sel"))
+            out_menu.entryconfigure(0, state="normal" if has_sel else "disabled")
+            out_menu.tk_popup(event.x_root, event.y_root)
+        self.output.bind("<Button-3>", out_popup)
         # La rueda del ratón desplaza el resultado, no el panel entero.
         self.output.bind("<Button-4>", lambda e: (self.output.yview_scroll(-3, "units"), "break")[1])
         self.output.bind("<Button-5>", lambda e: (self.output.yview_scroll(3, "units"), "break")[1])
@@ -2177,8 +2242,15 @@ read -r _
         else:
             run["id"] = self.root.after(300, self.poll_output)
 
-    def copy_output(self):
-        text = self.output.get("1.0", "end").strip()
+    def copy_output(self, only_selection=None):
+        """Copia la parte seleccionada del resultado o, si no hay selección, todo."""
+        sel = self.output.tag_ranges("sel")
+        if sel and only_selection is not False:
+            text, msg = self.output.get(sel[0], sel[1]), "📋 Selección copiada"
+        elif only_selection:
+            return
+        else:
+            text, msg = self.output.get("1.0", "end").strip(), "📋 Copiado todo"
         if not text:
             return
         self.root.clipboard_clear()
@@ -2186,9 +2258,26 @@ read -r _
         self.root.update()
         status = self.out_status.cget("text")
         color = self.out_status.cget("fg")
-        self.out_status.configure(text="📋 Copiado", fg="#1565c0")
-        self.root.after(1200, lambda: self.out_status.configure(text=status, fg=color)
-                        if self.out_status.cget("text") == "📋 Copiado" else None)
+        self.out_status.configure(text=msg, fg="#1565c0")
+        self.root.after(1500, lambda: self.out_status.configure(text=status, fg=color)
+                        if self.out_status.cget("text") == msg else None)
+
+    def on_ctrl_c(self, _event=None):
+        """Ctrl+C copia lo seleccionado donde esté el foco; si no hay nada
+        seleccionado, copia el comando construido."""
+        widget = self.root.focus_get()
+        if widget is self.output and self.output.tag_ranges("sel"):
+            self.copy_output(only_selection=True)
+            return "break"
+        try:
+            if isinstance(widget, (ttk.Entry, tk.Entry)) and widget.selection_present():
+                return None  # ya lo ha copiado el propio campo
+            if isinstance(widget, tk.Text) and widget.tag_ranges("sel"):
+                return None
+        except tk.TclError:
+            pass
+        self.copy_command()
+        return "break"
 
     def clear_output(self):
         self.stop_capture()

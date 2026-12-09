@@ -75,6 +75,14 @@ Preferencias del usuario: `~/.local/share/linux-command-center/preferences.json`
    y el espacio que sobra se lo queda «Resultado», que es el único widget con `expand=True`. Llamar a
    `fit_panel()` si cambia la altura del contenido (lo hace `show_preview`).
 
+## Fuentes y tamaño de texto
+
+- No usar tuplas `font=("Sans", 9)`: usar `font=self.F("Sans", 9[, "bold"])`, que crea una fuente con
+  nombre y la registra en `self.fonts`. `apply_text_scale()` multiplica todos los tamaños base (los
+  propios y las fuentes de Tk `NAMED_FONTS`) por el factor de `TEXT_SCALES` (A− 0.9, A 1.0, A+ 1.2).
+  Se guarda en prefs como `text_scale`.
+- Ctrl+C (`on_ctrl_c`): copia la selección del widget que tiene el foco; si no hay ninguna, copia el comando.
+
 ## Política de ejecución (no relajar sin que lo pida el usuario)
 
 - Solo se ejecuta sin preguntar si `risk_level == "read"` **y** lo escrito por el usuario no contiene
