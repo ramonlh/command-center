@@ -51,13 +51,18 @@ COMMANDS = [
          example="mkdir -p ~/Proyectos/prueba", risk="Modifica archivos",
          builder=dict(actions=["-p", "-v"], target="Nombre o ruta", default="-p")),
     dict(cat="Archivos y directorios", name="find", summary="Busca archivos y directorios por nombre, tipo o fecha.",
-         params="-name: nombre; -iname: nombre sin distinguir mayúsculas; -type f: archivos; -type d: directorios.",
+         params="-name: nombre; -iname: nombre sin distinguir mayúsculas; -type f: archivos; -type d: directorios. "
+                "Los avisos de «Permiso denegado» se ocultan (2>/dev/null): esas carpetas no se revisan.",
          example="find ~/Documentos -iname '*.pdf'", risk="Consulta",
-         builder=dict(actions=["-name", "-iname", "-type f", "-type d"], target="Ruta y criterio (revisar sintaxis)", raw=True, default="-iname")),
+         builder=dict(actions=["-name", "-iname", "-type f", "-type d"], target="Ruta y criterio (revisar sintaxis)",
+                      raw=True, default="-iname", quiet_errors=True)),
     dict(cat="Archivos y directorios", name="du", summary="Calcula el espacio ocupado por archivos y directorios.",
-         params="-h: legible; -s: resumen; --max-depth=1: un nivel de profundidad.",
+         params="-h: legible; -s: resumen; --max-depth=1: un nivel de profundidad. Sin ruta mide tu carpeta personal. "
+                "Las carpetas que no puedes leer (de otros usuarios, de Docker...) se saltan sin avisar (2>/dev/null) "
+                "y no se suman: para contarlas, ejecútalo con sudo en un terminal.",
          example="du -h --max-depth=1 ~/", risk="Consulta",
-         builder=dict(actions=["-sh", "-h --max-depth=1", "-ah"], target="Ruta", default="-sh")),
+         builder=dict(actions=["-sh", "-h --max-depth=1", "-ah"], target="Ruta (vacío = tu carpeta personal)",
+                      default="-sh", quiet_errors=True)),
     # Sistema
     dict(cat="Sistema y diagnóstico", name="uname", summary="Muestra información del kernel y del sistema.",
          params="-a: toda la información; -r: versión del kernel; -m: arquitectura.",
@@ -2067,6 +2072,8 @@ class App:
         extra = self.extra.get().strip()
         if extra:
             parts.append(extra)
+        if b.get("quiet_errors"):
+            parts.append("2>/dev/null")  # oculta avisos de «Permiso denegado»
         self.show_preview(" ".join(parts))
 
     def show_preview(self, command):
@@ -2278,7 +2285,8 @@ class App:
                 messagebox.showerror(APP_NAME, f"No se pudo ejecutar el comando:\n{exc}")
                 return
             self.add_recent(command)
-            self.run = dict(command=command, log=log, rc=rc, size=-1, id=None, proc=proc)
+            self.run = dict(command=command, log=log, rc=rc, size=-1, id=None, proc=proc,
+                            quiet=bool(self.current.get("builder", {}).get("quiet_errors")))
             self.set_output(f"$ {command}\n", "⏳ En curso (sin terminal)…", "#b86e00")
             self.stop_button.configure(state="normal")
             self.poll_output()
@@ -2307,7 +2315,8 @@ read -r _
             return
         self.add_recent(command)
         if capture:
-            self.run = dict(command=command, log=log, rc=rc, size=-1, id=None, proc=None)
+            self.run = dict(command=command, log=log, rc=rc, size=-1, id=None, proc=None,
+                            quiet=bool(self.current.get("builder", {}).get("quiet_errors")))
             self.set_output(f"$ {command}\n" + (f"[{note}]\n" if note else ""),
                             "⏳ En curso…", "#b86e00")
             self.poll_output()
@@ -2389,6 +2398,8 @@ read -r _
                 ok = code == "0"
                 status = "✔ Terminado (código 0)" if ok else f"✘ Terminado con código {code}"
                 color = "#2e7d32" if ok else "#c62828"
+                if code == "1" and run.get("quiet"):
+                    status, color = "⚠ Terminado: se saltaron carpetas sin permiso", "#b86e00"
                 if run.get("stopped"):
                     status, color = "■ Detenido", "#5b6775"
             self.set_output(f"$ {run['command']}\n{body}", status, color, keep_view=True)

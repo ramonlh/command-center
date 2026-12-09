@@ -43,6 +43,7 @@ pisen. Las listas (`favorites`, `recent`) se releen del disco antes de modificar
      `target` (texto de ayuda del campo Argumento; `""` lo desactiva), `raw=True` (el argumento
      no se entrecomilla: varios argumentos), `sudo=True` (antepone sudo),
      `target_prefix` (p. ej. `-C` en `git -C <dir> status`).
+     `quiet_errors=True` añade `2>/dev/null` al final (du, find: avisos de «Permiso denegado»).
    - La lista se ordena por categoría al cargar; las categorías salen de los valores de `cat`.
    - **`KIDS`** (justo después): explicación sencilla para 12-15 años, una por `name`. Obligatoria
      para cada comando nuevo (lo comprueba el test). Se muestra en el recuadro amarillo «Explicado fácil».

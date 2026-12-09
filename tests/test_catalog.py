@@ -13,7 +13,7 @@ import linux_command_center as lcc  # noqa: E402
 
 REQUIRED_KEYS = {"cat", "name", "summary", "params", "example", "risk", "builder"}
 ALLOWED_KEYS = REQUIRED_KEYS | {"pkg", "gui", "cmd", "internal", "task", "script", "needs"}
-BUILDER_KEYS = {"actions", "target", "default", "raw", "sudo", "target_prefix"}
+BUILDER_KEYS = {"actions", "target", "default", "raw", "sudo", "target_prefix", "quiet_errors"}
 
 
 class CatalogTest(unittest.TestCase):
