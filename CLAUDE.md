@@ -99,11 +99,17 @@ pisen. Las listas (`favorites`, `recent`) se releen del disco antes de modificar
   Se guarda en prefs como `text_scale`.
 - Ctrl+C (`on_ctrl_c`): copia la selección del widget que tiene el foco; si no hay ninguna, copia el comando.
 
-## Política de ejecución (no relajar sin que lo pida el usuario)
+## Política de ejecución (decidida por el usuario: avisar solo si puede escribir)
 
-- Solo se ejecuta sin preguntar si `risk_level == "read"` **y** lo escrito por el usuario no contiene
-  `` ` ``, `$(`, operadores de shell (`| & ; < > ( )`), `sudo` inicial ni opciones de `RISKY_OPTIONS`.
-- Todo lo demás pide confirmación. Nunca guardar contraseñas ni elevar privilegios automáticamente.
+- `needs_confirmation()` pide confirmación **solo** si el comando puede escribir o modificar algo:
+  - nivel rojo (`risk_level(item, kind=False) == "write"`, que sale del texto de `risk`);
+  - nivel naranja, salvo que la opción esté en `READ_ONLY_ACTIONS` y «Extra» esté vacío;
+  - si el texto de Argumento o Extra puede cambiar el efecto (`text_may_write`): `` ` ``, `$(`, operadores
+    `| & ; < > ( )`, `sudo` al principio u opciones de `RISKY_OPTIONS`;
+  - sugerencias de la IA: según el riesgo que indica y, aunque diga «consulta», si `command_may_write()`
+    detecta `sudo`, redirecciones a archivo (salvo `/dev/null`), `$(...)` o un programa de `WRITING_PROGRAMS`.
+- Al añadir un comando naranja, rellenar `READ_ONLY_ACTIONS` con sus opciones de solo lectura (test).
+- Nunca guardar contraseñas ni elevar privilegios automáticamente.
 - El comando se ejecuta en el terminal del sistema (`x-terminal-emulator` → mate/gnome/xfce4/xterm)
   con `bash -lc`, y la ventana espera INTRO.
 

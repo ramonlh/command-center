@@ -1009,6 +1009,56 @@ REQUIRED_ARGS = {
     "copia de carpeta": 1, "ip ↔ mac": 1,
 }
 
+# Comandos naranjas («Consulta o modifica»): opciones con las que solo consultan
+# y, por tanto, se ejecutan sin pedir confirmación (si «Extra» está vacío).
+READ_ONLY_ACTIONS = {
+    "git": ("status", "fetch", "log --oneline -20", "diff", "branch -a"),
+    "unzip": ("-l",),
+    "mount": ("",),
+    "dpkg": ("-l", "-L", "-S"),
+    "flatpak": ("list", "info"),
+    "ip": ("addr show", "link show", "route", "neigh"),
+    "nmcli": ("general status", "device status", "connection show", "radio wifi"),
+    "ssh": ("", "-v", "-p 22"),
+    "tailscale": ("status", "ip -4", "ping"),
+    "systemctl": ("status", "is-active"),
+    "systemctl --user": ("status", "list-units --type=service"),
+}
+
+# Programas que escriben o cambian el sistema: si aparecen en una sugerencia
+# de la IA, se pide confirmación aunque la IA la haya marcado como consulta.
+WRITING_PROGRAMS = {
+    "rm", "rmdir", "mv", "cp", "dd", "mkfs", "shred", "truncate", "tee", "ln", "chmod",
+    "chown", "chgrp", "touch", "mkdir", "kill", "pkill", "killall", "reboot", "shutdown",
+    "poweroff", "halt", "apt", "apt-get", "dpkg", "snap", "flatpak", "pip", "pip3",
+    "systemctl", "usermod", "useradd", "userdel", "passwd", "mount", "umount", "fdisk",
+    "parted", "wipefs", "sed", "crontab", "rsync", "scp", "tar", "zip", "unzip", "git",
+    "nmcli", "ip", "iptables", "ufw", "swapoff", "swapon", "modprobe", "sysctl",
+}
+
+
+def command_may_write(command):
+    """Heurística prudente para comandos completos (sugerencias de la IA): sudo,
+    redirecciones a archivos (salvo /dev/null), sustitución de órdenes o
+    algún programa de WRITING_PROGRAMS en cualquier parte de la línea."""
+    if "`" in command or "$(" in command:
+        return True
+    try:
+        tokens = list(shlex.shlex(command, posix=True, punctuation_chars=True))
+    except ValueError:
+        return True
+    for i, tok in enumerate(tokens):
+        if tok == "sudo" or os.path.basename(tok) in WRITING_PROGRAMS:
+            return True
+        if tok and all(ch in "<>&|" for ch in tok) and ">" in tok:
+            target = tokens[i + 1] if i + 1 < len(tokens) else ""
+            if target != "/dev/null" and not target.lstrip("&").isdigit():
+                return True
+        if tok.startswith(("-delete", "-exec", "-ok", "-fprint", "-fls")):
+            return True
+    return False
+
+
 # Agrupar la lista por categoría (orden estable dentro de cada una).
 COMMANDS.sort(key=lambda c: c["cat"])
 
@@ -2060,20 +2110,33 @@ class App:
                      "-o", "-O", "--output", "--remote-name", "-X"}
 
     def needs_confirmation(self, command):
-        """Los comandos de consulta se ejecutan sin preguntar, salvo que lo
-        escrito por el usuario pueda cambiar su efecto: redirecciones, tuberías,
-        encadenado de comandos, sustitución de órdenes, sudo añadido a mano u
-        opciones peligrosas (p. ej. find -delete, date -s)."""
-        if self.current.get("ai"):
-            return True  # lo propuesto por la IA siempre se confirma
-        if risk_level(self.current, kind=False) != "read":
+        """Solo se pide confirmación si el comando puede escribir o modificar algo:
+        - nivel rojo (Modifica / escribe), por su campo risk;
+        - nivel naranja (Consulta o modifica) salvo con una opción de
+          READ_ONLY_ACTIONS y sin nada en «Extra»;
+        - si lo escrito a mano puede cambiar su efecto (redirecciones, encadenado,
+          sustitución de órdenes, sudo, opciones como find -delete o date -s);
+        - sugerencias de la IA: según el riesgo que indica y, aunque diga
+          «consulta», si el propio comando contiene algo que escribe."""
+        item = self.current
+        level = risk_level(item, kind=False)
+        if level == "write":
             return True
-        user_text = f"{self.target.get()} {self.extra.get()}"
-        if "`" in user_text or "$(" in user_text:
+        if self.text_may_write(f"{self.target.get()} {self.extra.get()}"):
+            return True
+        if item.get("ai") and command_may_write(command):
+            return True
+        if level == "mixed":
+            safe = READ_ONLY_ACTIONS.get(item["name"], ())
+            return self.action.get().strip() not in safe or bool(self.extra.get().strip())
+        return False
+
+    def text_may_write(self, text):
+        """Lo escrito por el usuario en Argumento/Extra puede cambiar el efecto."""
+        if "`" in text or "$(" in text:
             return True
         try:
-            lex = shlex.shlex(user_text, posix=True, punctuation_chars=True)
-            tokens = list(lex)
+            tokens = list(shlex.shlex(text, posix=True, punctuation_chars=True))
         except ValueError:  # comillas sin cerrar
             return True
         # Operadores fuera de comillas: | > < ; & && ||...
@@ -2081,9 +2144,7 @@ class App:
             return True
         if tokens and tokens[0] == "sudo":
             return True
-        if any(t in self.RISKY_OPTIONS or t.startswith("--set=") for t in tokens):
-            return True
-        return False
+        return any(t in self.RISKY_OPTIONS or t.startswith("--set=") for t in tokens)
 
     def on_activate(self, _event=None):
         """Doble clic o Intro: igual que pulsar ▶ Ejecutar, con sus mismas

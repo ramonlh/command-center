@@ -38,7 +38,9 @@ Después abre **Linux Command Center** desde el menú de aplicaciones.
 
 La aplicación puede copiar comandos o, si lo confirmas expresamente, abrir una ventana de terminal y ejecutarlos. La ejecución se realiza en el terminal normal del sistema: podrás ver la salida, responder a solicitudes de sudo y utilizar programas interactivos. La ventana permanece abierta hasta que pulses INTRO.
 
-Revisa siempre el comando y sus argumentos antes de confirmar. La aplicación no guarda contraseñas.
+Solo se pide confirmación cuando el comando puede escribir o modificar algo: los comandos rojos, los naranjas con una opción que modifica (por ejemplo `systemctl stop`), lo que escribas a mano que pueda cambiar el efecto (`>`, `;`, `sudo`, `-delete`...) y las sugerencias de la IA que modifican. Las consultas se ejecutan directamente.
+
+Revisa siempre el comando y sus argumentos. La aplicación no guarda contraseñas.
 
 Los favoritos y los últimos comandos copiados se guardan en:
 `~/.local/share/linux-command-center/preferences.json`

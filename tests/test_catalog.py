@@ -177,6 +177,64 @@ class AITest(unittest.TestCase):
         self.assertEqual(lcc.risk_level({"ai": True, "task": True, "risk": "Consulta"}), "ai")
 
 
+class _Var:
+    def __init__(self, v=""):
+        self.v = v
+    def get(self):
+        return self.v
+
+
+class ConfirmationTest(unittest.TestCase):
+    """Solo se avisa cuando el comando puede escribir."""
+    def needs(self, name, action=None, target="", extra="", item=None, command=""):
+        item = item or next(c for c in lcc.COMMANDS if c["name"] == name)
+        win = type("Win", (), {"RISKY_OPTIONS": lcc.App.RISKY_OPTIONS,
+                               "text_may_write": lcc.App.text_may_write,
+                               "needs_confirmation": lcc.App.needs_confirmation})()
+        win.current = item
+        win.action = _Var(item["builder"]["default"] if action is None else action)
+        win.target, win.extra = _Var(target), _Var(extra)
+        return win.needs_confirmation(command)
+
+    def test_read_runs_without_asking(self):
+        self.assertFalse(self.needs("df"))
+        self.assertFalse(self.needs("ls", target="/etc"))
+        self.assertFalse(self.needs("informe del sistema"))
+
+    def test_write_asks(self):
+        self.assertTrue(self.needs("rm", target="x"))
+        self.assertTrue(self.needs("actualizar todo"))
+
+    def test_typed_text_that_writes_asks(self):
+        self.assertTrue(self.needs("ls", extra="> lista.txt"))
+        self.assertTrue(self.needs("find", target="~ -name x", extra="-delete"))
+
+    def test_mixed_depends_on_option(self):
+        self.assertFalse(self.needs("systemctl", action="status", target="ssh"))
+        self.assertTrue(self.needs("systemctl", action="stop", target="ssh"))
+        self.assertFalse(self.needs("git", action="status", target="."))
+        self.assertTrue(self.needs("git", action="pull", target="."))
+        self.assertTrue(self.needs("nmcli", action="radio wifi", extra="off"))
+
+    def test_read_only_actions_exist(self):
+        by_name = {c["name"]: c for c in lcc.COMMANDS}
+        for name, actions in lcc.READ_ONLY_ACTIONS.items():
+            with self.subTest(cmd=name):
+                self.assertEqual(lcc.risk_level(by_name[name], kind=False), "mixed")
+                self.assertTrue(set(actions) <= set(by_name[name]["builder"]["actions"]))
+
+    def test_ai_suggestions(self):
+        def ai(cmd, risk):
+            return dict(name="sugerencia de la IA", ai=True, task=True, risk=lcc.AI_RISK_TEXT[risk],
+                        script=cmd, builder=dict(actions=[""], target="", default=""))
+        self.assertFalse(self.needs(None, item=ai("free -h", "consulta"), command="free -h"))
+        cmd = "du -h ~ 2>/dev/null | sort -rh | head"
+        self.assertFalse(self.needs(None, item=ai(cmd, "consulta"), command=cmd))
+        # La IA dice «consulta» pero el comando escribe: se avisa igualmente.
+        self.assertTrue(self.needs(None, item=ai("ls > a.txt", "consulta"), command="ls > a.txt"))
+        self.assertTrue(self.needs(None, item=ai("rm -i a", "modifica"), command="rm -i a"))
+
+
 class ParsersTest(unittest.TestCase):
     def test_parse_ports(self):
         self.assertEqual(sorted(lcc.parse_ports("22,80-82")), [22, 80, 81, 82])
