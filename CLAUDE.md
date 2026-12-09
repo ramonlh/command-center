@@ -79,4 +79,8 @@ Preferencias del usuario: `~/.local/share/linux-command-center/preferences.json`
 - **Nueva herramienta interna**: seguir el patrón de `internal="port_scanner"` (casos especiales en
   `update_preview`, `execute_in_terminal` y `open_scanner`).
 - Mantener un solo archivo `.py` salvo que se decida lo contrario (el instalador copia solo ese).
-- Tras cambios relevantes, actualizar `LEEME.md` y avisar de que hay que volver a ejecutar `./instalar.sh`.
+- Tras cambios relevantes, actualizar `LEEME.md`.
+- **Siempre, después de cada cambio en la app**: ejecutar `./instalar.sh </dev/null` para actualizar los
+  lanzadores. El menú y el icono anclado en el panel de Cinnamon (grouped-window-list) usan el mismo
+  `~/.local/share/applications/linux-command-center.desktop`, que abre la copia instalada en
+  `~/.local/share/linux-command-center/`. Comprobar con `cmp` que la copia instalada es la actual.

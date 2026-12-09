@@ -12,14 +12,14 @@ echo
 
 if ! command -v python3 >/dev/null 2>&1; then
   echo "ERROR: no se encuentra Python 3."
-  read -r -p "Pulsa INTRO para cerrar..."
+  [ -t 0 ] && read -r -p "Pulsa INTRO para cerrar..."
   exit 1
 fi
 
 if ! python3 -c 'import tkinter' >/dev/null 2>&1; then
   echo "Falta Tkinter. Se necesita instalar el paquete python3-tk."
   echo "Ejecuta: sudo apt install python3-tk"
-  read -r -p "Pulsa INTRO para cerrar..."
+  [ -t 0 ] && read -r -p "Pulsa INTRO para cerrar..."
   exit 1
 fi
 
@@ -51,4 +51,4 @@ echo "Instalación completada."
 echo "Puedes abrir Linux Command Center desde el menú de aplicaciones."
 echo "También puedes ejecutarlo con: $BIN_DIR/linux-command-center"
 echo
-read -r -p "Pulsa INTRO para cerrar..."
+if [ -t 0 ]; then read -r -p "Pulsa INTRO para cerrar..."; fi
