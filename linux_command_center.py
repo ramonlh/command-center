@@ -475,6 +475,115 @@ COMMANDS = [
          builder=dict(actions=[""], target="ID remoto (opcional)", default="")),
 ]
 
+# Tareas: comandos completos o pequeños scripts que resuelven una tarea entera.
+# Claves propias: task=True, script (texto bash; @ARG@ se sustituye por el
+# argumento entrecomillado, o por '' si está vacío) y needs (programa -> paquete apt).
+# El campo risk sigue decidiendo si se pide confirmación, como en los comandos.
+TASKS = [
+    dict(cat="Tareas", name="actualizar todo", task=True, needs={"apt": "apt"},
+         summary="Actualiza el sistema completo: paquetes apt y aplicaciones Flatpak.",
+         params="Ejecuta apt update, apt full-upgrade y, si existe, flatpak update. Pide la contraseña de administrador.",
+         example="sudo apt update && sudo apt full-upgrade -y", risk="Modifica el sistema",
+         builder=dict(actions=[""], target="", default=""),
+         script="""set -e
+echo '== 1/3 Actualizando la lista de paquetes =='
+sudo apt update
+echo '== 2/3 Instalando actualizaciones =='
+sudo apt full-upgrade -y
+if command -v flatpak >/dev/null; then
+  echo '== 3/3 Actualizando Flatpak =='
+  flatpak update -y
+fi
+echo 'Sistema actualizado.'"""),
+    dict(cat="Tareas", name="limpiar sistema", task=True, needs={"apt": "apt"},
+         summary="Libera espacio: paquetes que ya no se usan, caché de apt, registros antiguos y Flatpak sin usar.",
+         params="apt autoremove --purge, apt clean, journalctl --vacuum-time=14d y flatpak uninstall --unused.",
+         example="sudo apt autoremove --purge -y && sudo apt clean", risk="Modifica el sistema",
+         builder=dict(actions=[""], target="", default=""),
+         script="""echo '== Espacio libre antes =='; df -h / | tail -1
+sudo apt autoremove --purge -y
+sudo apt clean
+sudo journalctl --vacuum-time=14d
+if command -v flatpak >/dev/null; then flatpak uninstall --unused -y; fi
+echo '== Espacio libre después =='; df -h / | tail -1"""),
+    dict(cat="Tareas", name="informe del sistema", task=True, needs={},
+         summary="Resumen del equipo: sistema, tiempo encendido, memoria, discos y temperaturas.",
+         params="Combina hostnamectl, uptime, free, df y sensors (si está instalado).",
+         example="hostnamectl; uptime -p; free -h; df -hT", risk="Consulta",
+         builder=dict(actions=[""], target="", default=""),
+         script="""echo '== Sistema =='; hostnamectl 2>/dev/null || uname -a
+echo; echo '== Encendido =='; uptime -p
+echo; echo '== Memoria =='; free -h
+echo; echo '== Discos =='; df -hT -x tmpfs -x devtmpfs -x efivarfs -x squashfs -x overlay
+if command -v sensors >/dev/null; then echo; echo '== Temperaturas =='; sensors; fi"""),
+    dict(cat="Tareas", name="qué ocupa espacio", task=True, needs={"du": "coreutils"},
+         summary="Muestra las 20 carpetas que más ocupan dentro de una carpeta.",
+         params="Sin argumento analiza tu carpeta personal. No sale del disco en que está la carpeta.",
+         example="du -xh --max-depth=1 ~ | sort -rh | head -20", risk="Consulta",
+         builder=dict(actions=[""], target="Carpeta (vacío = tu carpeta personal)", default=""),
+         script="""DIR=@ARG@; DIR=${DIR:-$HOME}
+echo "Analizando $DIR ..."
+du -xh --max-depth=1 "$DIR" 2>/dev/null | sort -rh | head -20"""),
+    dict(cat="Tareas", name="archivos grandes", task=True, needs={"find": "findutils"},
+         summary="Busca los 20 archivos de más de 100 MB dentro de una carpeta.",
+         params="Sin argumento busca en tu carpeta personal. No sale del disco en que está la carpeta.",
+         example="find ~ -xdev -type f -size +100M", risk="Consulta",
+         builder=dict(actions=[""], target="Carpeta (vacío = tu carpeta personal)", default=""),
+         script="""DIR=@ARG@; DIR=${DIR:-$HOME}
+echo "Archivos de más de 100 MB en $DIR:"
+find "$DIR" -xdev -type f -size +100M -printf '%s\\t%p\\n' 2>/dev/null | sort -rn | head -20 | numfmt --field=1 --to=iec"""),
+    dict(cat="Tareas", name="diagnóstico de red", task=True, needs={"ip": "iproute2", "ping": "iputils-ping"},
+         summary="Comprueba paso a paso la conexión: IP, router, internet y DNS.",
+         params="ip -br addr, ruta por defecto, ping al router, ping a 1.1.1.1 y resolución de un nombre.",
+         example="ip -br addr; ping -c 3 1.1.1.1", risk="Consulta",
+         builder=dict(actions=[""], target="", default=""),
+         script="""echo '== Interfaces =='; ip -br addr
+GW=$(ip route show default | awk '{print $3; exit}')
+echo; echo "== Router: ${GW:-no encontrado} =="
+[ -n "$GW" ] && ping -c 3 -W 2 "$GW"
+echo; echo '== Internet (1.1.1.1) =='; ping -c 3 -W 2 1.1.1.1
+echo; echo '== DNS =='; getent hosts debian.org && echo 'DNS correcto' || echo 'Fallo de DNS'"""),
+    dict(cat="Tareas", name="errores del sistema", task=True, needs={"journalctl": "systemd"},
+         summary="Lista los servicios que han fallado y los últimos errores desde el arranque.",
+         params="systemctl --failed y journalctl -b -p err (últimas 50 líneas).",
+         example="systemctl --failed; journalctl -b -p err", risk="Consulta",
+         builder=dict(actions=[""], target="", default=""),
+         script="""echo '== Servicios con fallos =='; systemctl --failed --no-pager
+echo; echo '== Últimos errores desde el arranque =='; journalctl -b -p err --no-pager | tail -50"""),
+    dict(cat="Tareas", name="procesos que más gastan", task=True, needs={"ps": "procps"},
+         summary="Los 10 procesos que más CPU y los 10 que más memoria están usando.",
+         params="ps ordenado por %CPU y por %MEM.",
+         example="ps -eo pid,user,%cpu,%mem,comm --sort=-%cpu | head", risk="Consulta",
+         builder=dict(actions=[""], target="", default=""),
+         script="""echo '== Más CPU =='; ps -eo pid,user,%cpu,%mem,comm --sort=-%cpu | head -11
+echo; echo '== Más memoria =='; ps -eo pid,user,%cpu,%mem,comm --sort=-%mem | head -11"""),
+    dict(cat="Tareas", name="copia de carpeta", task=True, needs={"tar": "tar"},
+         summary="Guarda una copia comprimida (.tar.gz) con la fecha en tu carpeta personal.",
+         params="Crea ~/copia-NOMBRE-AAAA-MM-DD_HHMM.tar.gz con la carpeta o archivo elegido.",
+         example="tar -czf ~/copia-Documentos-2026-12-09.tar.gz -C ~ Documentos", risk="Modifica archivos (crea la copia)",
+         builder=dict(actions=[""], target="Carpeta o archivo a copiar", default=""),
+         script="""SRC=@ARG@; SRC=${SRC%/}
+OUT="$HOME/copia-$(basename "$SRC")-$(date +%F_%H%M).tar.gz"
+tar -czf "$OUT" -C "$(dirname "$SRC")" "$(basename "$SRC")" && ls -lh "$OUT\""""),
+    dict(cat="Tareas", name="revisar puertos serie", task=True, needs={},
+         summary="Comprueba los puertos serie USB y si tienes permiso para usarlos (grupo dialout).",
+         params="Lista /dev/ttyUSB*, /dev/ttyACM* y /dev/serial/by-id y revisa tus grupos.",
+         example="ls -l /dev/ttyUSB* /dev/ttyACM*; groups", risk="Consulta",
+         builder=dict(actions=[""], target="", default=""),
+         script="""echo '== Puertos =='; ls -l /dev/ttyUSB* /dev/ttyACM* 2>/dev/null || echo 'No hay puertos serie USB conectados.'
+[ -d /dev/serial/by-id ] && { echo; echo '== Por identificador =='; ls -l /dev/serial/by-id; }
+echo
+if id -nG | grep -qw dialout; then echo "Tienes permiso: estás en el grupo dialout."
+else echo "Sin permiso: usa la tarea «permiso puertos serie»."; fi"""),
+    dict(cat="Tareas", name="permiso puertos serie", task=True, needs={"usermod": "passwd"},
+         summary="Te añade al grupo dialout para usar puertos serie sin sudo.",
+         params="sudo usermod -aG dialout $USER. Hay que cerrar sesión y volver a entrar para que tenga efecto.",
+         example="sudo usermod -aG dialout $USER", risk="Modifica el sistema",
+         builder=dict(actions=[""], target="", default=""),
+         script="""sudo usermod -aG dialout "$USER" && echo 'Hecho. Cierra la sesión y vuelve a entrar para que tenga efecto.'"""),
+]
+COMMANDS += TASKS
+
 # Explicaciones sencillas (para chicos y chicas de 12-15 años), una por comando.
 KIDS = {
     # Archivos y directorios
@@ -584,6 +693,18 @@ KIDS = {
     "uptime": "Te dice cuánto tiempo lleva encendido el ordenador sin apagarse.",
     "hostnamectl": "Enseña el nombre del ordenador y datos básicos del sistema.",
     "lsb_release": "Te dice qué versión de Linux Mint (o Ubuntu) tienes instalada.",
+    # Tareas
+    "actualizar todo": "Pone al día todos los programas del ordenador de una vez, como cuando el móvil instala sus actualizaciones.",
+    "limpiar sistema": "Hace limpieza: tira programas que ya nadie usa y archivos viejos para dejar más espacio libre.",
+    "informe del sistema": "Te hace una ficha rápida del ordenador: cuánta memoria tiene, cuánto disco queda y lo caliente que está.",
+    "qué ocupa espacio": "Te dice qué carpetas son las más «gordas», para saber qué borrar si el disco se llena.",
+    "archivos grandes": "Busca los archivos enormes (vídeos, imágenes de discos…) que ocupan mucho sitio.",
+    "diagnóstico de red": "Hace de mecánico de internet: comprueba paso a paso dónde falla la conexión, si es que falla.",
+    "errores del sistema": "Busca en el diario del ordenador las cosas que han salido mal desde que lo encendiste.",
+    "procesos que más gastan": "Te dice qué programas están cansando más al ordenador. Si va lento, el culpable suele salir aquí.",
+    "copia de carpeta": "Guarda una copia comprimida de una carpeta con la fecha de hoy, por si algún día se pierde o se estropea.",
+    "revisar puertos serie": "Mira si tienes enchufada una placa como Arduino o ESP32 y si tienes permiso para hablar con ella.",
+    "permiso puertos serie": "Te da permiso para usar las placas Arduino o ESP32 sin ser administrador. Después hay que cerrar sesión.",
 }
 
 # Selector de archivos/carpetas para los comandos que reciben rutas.
@@ -629,6 +750,9 @@ BROWSE = {
     "baobab":    dict(kinds=("dir",)),
     "freecad":   dict(kinds=("file",), filetypes=[("FreeCAD", "*.FCStd *.fcstd *.step *.stp *.stl"), ("Todos", "*")]),
     "qtcreator": dict(kinds=("file", "dir")),
+    "qué ocupa espacio": dict(kinds=("dir",)),
+    "archivos grandes":  dict(kinds=("dir",)),
+    "copia de carpeta":  dict(kinds=("file", "dir")),
     "tar":     dict(kinds=("file", "dir"), append=True,
                     filetypes=[("Archivos tar", "*.tar *.tar.gz *.tgz *.tar.xz *.tar.bz2"), ("Todos", "*")]),
 }
@@ -639,6 +763,7 @@ LEVELS = {
     "mixed": dict(label="Consulta o modifica", fg="#b86e00"),  # ámbar
     "write": dict(label="Modifica / escribe",  fg="#b3261e"),  # rojo
     "gui":   dict(label="Programa gráfico",    fg="#1565c0"),  # azul
+    "task":  dict(label="Tarea",               fg="#7b1fa2"),  # morado
 }
 MISSING_FG = "#9aa3ad"  # gris: programa no instalado
 
@@ -648,6 +773,8 @@ LEVEL_FILTERS = [
     ("read",  "● Consulta",  {"read"},  LEVELS["read"]["fg"]),
     ("mixed", "● Mixtos",    {"mixed"}, LEVELS["mixed"]["fg"]),
     ("write", "● Modifican", {"write"}, LEVELS["write"]["fg"]),
+    ("gui",   "● Programas", {"gui"},   LEVELS["gui"]["fg"]),
+    ("task",  "● Tareas",    {"task"},  LEVELS["task"]["fg"]),
 ]
 
 # Programas de pantalla completa: su salida solo tiene sentido en el terminal,
@@ -683,8 +810,13 @@ def clean_output(raw):
         lines.pop()
     return "\n".join(lines)
 
-def risk_level(item):
-    if item.get("gui"):
+def risk_level(item, kind=True):
+    """Nivel para el color. Con kind=False se ignora si es programa gráfico o
+    tarea y se devuelve solo el alcance (read/mixed/write) según su campo risk;
+    es lo que usa la política de confirmación."""
+    if kind and item.get("task"):
+        return "task"
+    if kind and item.get("gui"):
         return "gui"
     r = item.get("risk", "").lower()
     if r.startswith("consulta") and not any(w in r for w in ("modific", "cambia", "extrae", " o ")):
@@ -722,6 +854,7 @@ REQUIRED_ARGS = {
     "unzip": {"-l": 1, "": 1, "-d": 2}, "wc": 1,
     "htop": {"-u": 1},
     "xdg-open": 1,
+    "copia de carpeta": 1,
 }
 
 # Agrupar la lista por categoría (orden estable dentro de cada una).
@@ -1163,8 +1296,8 @@ class App:
     def __init__(self, root):
         self.root = root
         self.root.title(APP_NAME)
-        self.root.geometry("620x640")
-        self.root.minsize(500, 420)
+        self.root.geometry("900x880")
+        self.root.minsize(560, 480)
         self.root.configure(bg="#f2f4f7")
         self.prefs = self.load_prefs()
         self.current = None
@@ -1195,10 +1328,18 @@ class App:
         inner = ttk.Frame(canvas, padding=(6, 4))
         win = canvas.create_window((0, 0), window=inner, anchor="nw")
 
+        def fit(_event=None):
+            """El panel ocupa como mínimo todo el alto visible: lo que sobra se lo
+            queda el cuadro «Resultado» (es el único con expand=True)."""
+            height = max(canvas.winfo_height(), inner.winfo_reqheight())
+            canvas.itemconfigure(win, height=height)
+            canvas.configure(scrollregion=(0, 0, canvas.winfo_width(), height))
+        self.fit_panel = lambda: self.root.after_idle(fit)
         inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
 
         def on_canvas_resize(event):
             canvas.itemconfigure(win, width=event.width)
+            self.fit_panel()
             wrap = max(event.width - 25, 150)
             self.summary_label.configure(wraplength=wrap)
             self.kids_label.configure(wraplength=wrap - 12)
@@ -1281,7 +1422,7 @@ class App:
         panes.add(right_outer, weight=1)
         right = self.make_scrollable(right_outer)
         ttk.Label(left, text="COMANDOS", font=("Sans", 9, "bold")).pack(anchor="w", pady=(0, 3))
-        self.listbox = tk.Listbox(left, width=13, font=("Monospace", 9), activestyle="dotbox",
+        self.listbox = tk.Listbox(left, width=24, font=("Monospace", 9), activestyle="dotbox",
                                   exportselection=False, relief="flat", bg="white")
         self.listbox.pack(fill="both", expand=True)
         self.listbox.bind("<<ListboxSelect>>", self.select_command)
@@ -1370,7 +1511,7 @@ class App:
                    command=self.copy_output).pack(side="right", padx=(0, 4))
         out_box = ttk.Frame(right)
         out_box.pack(fill="both", expand=True)
-        self.output = tk.Text(out_box, height=12, width=30, wrap="none", font=("Monospace", 9),
+        self.output = tk.Text(out_box, height=8, width=30, wrap="none", font=("Monospace", 9),
                               bg="#1e2329", fg="#e6e6e6", insertbackground="#e6e6e6",
                               relief="flat", padx=5, pady=4)
         out_y = ttk.Scrollbar(out_box, orient="vertical", command=self.output.yview)
@@ -1435,7 +1576,8 @@ class App:
         self.params_text.configure(state="disabled")
         kids = KIDS.get(item["name"], "")
         self.kids_label.configure(text=f"🧒 Explicado fácil: {kids}" if kids else "")
-        self.risk_label.configure(text=item["risk"], bg=LEVELS[risk_level(item)]["fg"])
+        risk_text = f"Tarea · {item['risk']}" if item.get("task") else item["risk"]
+        self.risk_label.configure(text=risk_text, bg=LEVELS[risk_level(item)]["fg"])
         is_fav = item["name"] in self.prefs.get("favorites", [])
         self.fav_button.configure(text="★" if is_fav else "☆", state="normal")
         b = item.get("builder", {})
@@ -1446,6 +1588,7 @@ class App:
         self.target.set("")
         self.extra.set("")
         self.target_entry.configure(state="normal" if b.get("target") else "disabled")
+        self.extra_entry.configure(state="disabled" if item.get("task") else "normal")
         self.update_target_label(b.get("target", ""))
         self.update_browse_buttons(item)
         self.exec_button.configure(text="▶ Abrir" if item.get("gui") else "▶ Ejecutar")
@@ -1547,6 +1690,9 @@ class App:
             return None
         if item.get("internal"):
             return None
+        if item.get("task"):
+            return next((pkg for prog, pkg in item.get("needs", {}).items()
+                         if not shutil.which(prog)), None)
         cmd = item.get("cmd", item["name"]).split()[0]
         if shutil.which(cmd):
             return None
@@ -1582,12 +1728,11 @@ class App:
         b = item.get("builder", {})
         if item.get("internal") == "port_scanner":
             ports = self.extra.get().strip() or self.action.get().strip() or "Habituales"
-            command = f"Escanear {self.target.get().strip() or local_network()} · puertos: {ports}"
-            self.preview.configure(state="normal")
-            self.preview.delete("1.0", "end")
-            self.preview.insert("1.0", command)
-            self.preview.configure(state="disabled")
-            self.update_light()
+            self.show_preview(f"Escanear {self.target.get().strip() or local_network()} · puertos: {ports}")
+            return
+        if item.get("task"):
+            arg = os.path.expanduser(self.target.get().strip())
+            self.show_preview(item["script"].strip().replace("@ARG@", shlex.quote(arg) if arg else "''"))
             return
         base = item.get("cmd", item["name"])
         parts = []
@@ -1612,12 +1757,16 @@ class App:
         extra = self.extra.get().strip()
         if extra:
             parts.append(extra)
-        command = " ".join(parts)
-        self.preview.configure(state="normal")
+        self.show_preview(" ".join(parts))
+
+    def show_preview(self, command):
+        lines = command.count("\n") + 1
+        self.preview.configure(state="normal", height=min(max(lines, 2), 12))
         self.preview.delete("1.0", "end")
         self.preview.insert("1.0", command)
         self.preview.configure(state="disabled")
         self.update_light()
+        self.fit_panel()
 
     def toggle_favorite(self):
         if not self.current:
@@ -1658,7 +1807,7 @@ class App:
         escrito por el usuario pueda cambiar su efecto: redirecciones, tuberías,
         encadenado de comandos, sustitución de órdenes, sudo añadido a mano u
         opciones peligrosas (p. ej. find -delete, date -s)."""
-        if risk_level(self.current) != "read":
+        if risk_level(self.current, kind=False) != "read":
             return True
         user_text = f"{self.target.get()} {self.extra.get()}"
         if "`" in user_text or "$(" in user_text:

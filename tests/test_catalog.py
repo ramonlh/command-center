@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import linux_command_center as lcc  # noqa: E402
 
 REQUIRED_KEYS = {"cat", "name", "summary", "params", "example", "risk", "builder"}
-ALLOWED_KEYS = REQUIRED_KEYS | {"pkg", "gui", "cmd", "internal"}
+ALLOWED_KEYS = REQUIRED_KEYS | {"pkg", "gui", "cmd", "internal", "task", "script", "needs"}
 BUILDER_KEYS = {"actions", "target", "default", "raw", "sudo", "target_prefix"}
 
 
@@ -62,6 +62,28 @@ class CatalogTest(unittest.TestCase):
         for name, cfg in lcc.BROWSE.items():
             with self.subTest(cmd=name):
                 self.assertTrue(set(cfg["kinds"]) <= {"file", "dir"})
+
+
+class TasksTest(unittest.TestCase):
+    def test_tasks_shape(self):
+        tasks = [c for c in lcc.COMMANDS if c.get("task")]
+        self.assertTrue(tasks)
+        for t in tasks:
+            with self.subTest(task=t["name"]):
+                self.assertEqual(t["cat"], "Tareas")
+                self.assertTrue(t["script"].strip())
+                self.assertIsInstance(t.get("needs", {}), dict)
+                self.assertEqual(lcc.risk_level(t), "task")
+                # @ARG@ solo si la tarea acepta argumento, y viceversa
+                self.assertEqual("@ARG@" in t["script"], bool(t["builder"]["target"]))
+
+    def test_task_scripts_are_valid_bash(self):
+        import subprocess
+        for t in (c for c in lcc.COMMANDS if c.get("task")):
+            script = t["script"].replace("@ARG@", "/tmp")
+            r = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True)
+            with self.subTest(task=t["name"]):
+                self.assertEqual(r.returncode, 0, r.stderr)
 
 
 class KidsTest(unittest.TestCase):

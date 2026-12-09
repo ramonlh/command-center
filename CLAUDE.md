@@ -43,11 +43,16 @@ Preferencias del usuario: `~/.local/share/linux-command-center/preferences.json`
    - La lista se ordena por categoría al cargar; las categorías salen de los valores de `cat`.
    - **`KIDS`** (justo después): explicación sencilla para 12-15 años, una por `name`. Obligatoria
      para cada comando nuevo (lo comprueba el test). Se muestra en el recuadro amarillo «Explicado fácil».
+   - **`TASKS`** (categoría «Tareas», color morado): `task=True`, `script` (bash, puede tener varias
+     líneas; `@ARG@` se sustituye por el argumento entrecomillado o `''`), `needs` ({programa: paquete apt},
+     para el semáforo «No instalado»), `builder` con `actions=[""]` y `target` no vacío solo si el script
+     usa `@ARG@` (lo comprueba el test). Se añaden a `COMMANDS` con `COMMANDS += TASKS`.
+     `risk` decide la confirmación como en los comandos: `risk_level(item, kind=False)` ignora gui/tarea.
 2. **`BROWSE`** — botones 📄/📁 de selección de ruta por nombre de comando (`kinds`, `append`, `filetypes`, `start`).
 3. **`LEVELS` / `risk_level()`** — el color (verde/ámbar/rojo/azul) se **deduce del texto de `risk`**:
    empieza por "Consulta" sin "modific/cambia/extrae/ o " → `read`; "Consulta…"/"Acceso…" → `mixed`;
    resto → `write`; `gui` → `gui`. Elegir bien la redacción de `risk` determina si se pide confirmación.
-   `LEVEL_FILTERS` define los botones «Ver» (Todos/Consulta/Mixtos/Modifican); los `gui` solo salen en «Todos».
+   `LEVEL_FILTERS` define los botones «Ver» (Todos/Consulta/Mixtos/Modifican/Programas/Tareas). Colores: verde, ámbar, rojo, azul (`gui`), morado (`task`).
 4. **`REQUIRED_ARGS`** — argumentos mínimos (semáforo rojo bloquea ▶ Ejecutar). Entero o dict por opción;
    las claves del dict deben coincidir con elementos de `actions`.
 5. **Escáner de puertos** (`parse_targets`, `parse_ports`, `Scanner`, `open_port_scanner`) — ventana
@@ -60,6 +65,9 @@ Preferencias del usuario: `~/.local/share/linux-command-center/preferences.json`
    terminal (sigue siendo un pty: sudo y colores funcionan) y escribe el código de salida en `<log>.rc`.
    `poll_output` lee el log cada 300 ms y `clean_output` quita cabecera/pie de `script`, códigos ANSI,
    `\r` y retrocesos. Los programas de `FULLSCREEN` no se capturan. Temporales en `self.tmpdir` (se borra al salir).
+   El panel derecho está dentro de un Canvas desplazable; `fit_panel()` le da como mínimo todo el alto visible,
+   y el espacio que sobra se lo queda «Resultado», que es el único widget con `expand=True`. Llamar a
+   `fit_panel()` si cambia la altura del contenido (lo hace `show_preview`).
 
 ## Política de ejecución (no relajar sin que lo pida el usuario)
 
@@ -75,6 +83,7 @@ Preferencias del usuario: `~/.local/share/linux-command-center/preferences.json`
   entrada en `BROWSE`; si necesita argumentos, entrada en `REQUIRED_ARGS`; si el paquete apt no se
   llama como el ejecutable, `pkg=`. Después ejecutar los tests.
   Añadir también su texto en `KIDS`; si es de pantalla completa, a `FULLSCREEN`.
+- **Nueva tarea**: añadir el `dict` a `TASKS` con su texto en `KIDS`; validar con `bash -n` (lo hace el test).
 - **Nueva categoría**: basta con usar un `cat` nuevo.
 - **Nueva herramienta interna**: seguir el patrón de `internal="port_scanner"` (casos especiales en
   `update_preview`, `execute_in_terminal` y `open_scanner`).
