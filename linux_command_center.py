@@ -581,6 +581,51 @@ else echo "Sin permiso: usa la tarea «permiso puertos serie»."; fi"""),
          example="sudo usermod -aG dialout $USER", risk="Modifica el sistema",
          builder=dict(actions=[""], target="", default=""),
          script="""sudo usermod -aG dialout "$USER" && echo 'Hecho. Cierra la sesión y vuelve a entrar para que tenga efecto.'"""),
+    dict(cat="Tareas", name="ip ↔ mac", task=True, needs={"ip": "iproute2", "ping": "iputils-ping"},
+         summary="Encuentra la MAC de una IP o la IP de una MAC dentro de tu red local.",
+         params="Escribe una IP (192.168.1.20) o una MAC (aa:bb:cc:dd:ee:ff, también AA-BB-…). Con una IP hace un ping y consulta la tabla ARP (ip neigh). Con una MAC busca en la tabla y, si no está, explora la red /24 con pings. Solo funciona con equipos de tu misma red.",
+         example="ping -c1 192.168.1.1; ip neigh show 192.168.1.1", risk="Consulta",
+         builder=dict(actions=[""], target="IP (192.168.1.20) o MAC (aa:bb:cc:dd:ee:ff)", default=""),
+         script="""Q=$(printf '%s' @ARG@ | tr 'A-F-' 'a-f:')
+SRC=$(ip -o -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p')
+DEV=$(ip -o -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* dev \\([^ ]*\\).*/\\1/p')
+mac_de() { ip neigh show "$1" | awk '/lladdr/ {print $5; exit}'; }
+ips_de() { ip neigh | awk -v m="$1" '$1 ~ /\\./ && / lladdr / && $5 == m {print $1}'; }
+if [[ $Q =~ ^([0-9]{1,3}\\.){3}[0-9]{1,3}$ ]]; then
+  if [ "$Q" = "$SRC" ]; then
+    echo "$Q es este equipo: MAC $(cat /sys/class/net/$DEV/address) ($DEV)"; exit 0
+  fi
+  echo "Buscando la MAC de $Q ..."
+  ping -c 1 -W 1 "$Q" >/dev/null 2>&1
+  MAC=$(mac_de "$Q")
+  if [ -z "$MAC" ]; then
+    echo "No se ha encontrado. El equipo no responde o no está en tu red local"
+    echo "(la MAC solo se puede ver de los equipos de tu misma red)."; exit 1
+  fi
+  echo "IP $Q  ->  MAC $MAC"
+  NOMBRE=$(getent hosts "$Q" | awk '{print $2; exit}')
+  [ -n "$NOMBRE" ] && echo "Nombre: $NOMBRE"
+elif [[ $Q =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ ]]; then
+  if [ -n "$DEV" ] && [ "$Q" = "$(cat /sys/class/net/$DEV/address)" ]; then
+    echo "$Q es este equipo: IP $SRC ($DEV)"; exit 0
+  fi
+  IPS=$(ips_de "$Q")
+  if [ -z "$IPS" ] && [ -n "$SRC" ]; then
+    BASE=${SRC%.*}
+    echo "No está en la tabla ARP. Explorando la red $BASE.0/24 (unos segundos)..."
+    for i in $(seq 1 254); do ping -c 1 -W 1 "$BASE.$i" >/dev/null 2>&1 & done; wait
+    IPS=$(ips_de "$Q")
+  fi
+  if [ -z "$IPS" ]; then
+    echo "No se ha encontrado ningún equipo con la MAC $Q en tu red local."; exit 1
+  fi
+  for IP in $IPS; do
+    NOMBRE=$(getent hosts "$IP" | awk '{print $2; exit}')
+    echo "MAC $Q  ->  IP $IP${NOMBRE:+  ($NOMBRE)}"
+  done
+else
+  echo "Escribe una IP (p. ej. 192.168.1.20) o una MAC (p. ej. aa:bb:cc:dd:ee:ff)."; exit 2
+fi"""),
 ]
 COMMANDS += TASKS
 
@@ -704,6 +749,7 @@ KIDS = {
     "procesos que más gastan": "Te dice qué programas están cansando más al ordenador. Si va lento, el culpable suele salir aquí.",
     "copia de carpeta": "Guarda una copia comprimida de una carpeta con la fecha de hoy, por si algún día se pierde o se estropea.",
     "revisar puertos serie": "Mira si tienes enchufada una placa como Arduino o ESP32 y si tienes permiso para hablar con ella.",
+    "ip ↔ mac": "Cada aparato de la red tiene dos «nombres»: la IP, que es como su dirección, y la MAC, que es como su número de serie. Esta tarea te dice uno a partir del otro.",
     "permiso puertos serie": "Te da permiso para usar las placas Arduino o ESP32 sin ser administrador. Después hay que cerrar sesión.",
 }
 
@@ -889,7 +935,7 @@ REQUIRED_ARGS = {
     "unzip": {"-l": 1, "": 1, "-d": 2}, "wc": 1,
     "htop": {"-u": 1},
     "xdg-open": 1,
-    "copia de carpeta": 1,
+    "copia de carpeta": 1, "ip ↔ mac": 1,
 }
 
 # Agrupar la lista por categoría (orden estable dentro de cada una).
