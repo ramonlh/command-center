@@ -41,10 +41,13 @@ Preferencias del usuario: `~/.local/share/linux-command-center/preferences.json`
      no se entrecomilla: varios argumentos), `sudo=True` (antepone sudo),
      `target_prefix` (p. ej. `-C` en `git -C <dir> status`).
    - La lista se ordena por categoría al cargar; las categorías salen de los valores de `cat`.
+   - **`KIDS`** (justo después): explicación sencilla para 12-15 años, una por `name`. Obligatoria
+     para cada comando nuevo (lo comprueba el test). Se muestra en el recuadro amarillo «Explicado fácil».
 2. **`BROWSE`** — botones 📄/📁 de selección de ruta por nombre de comando (`kinds`, `append`, `filetypes`, `start`).
 3. **`LEVELS` / `risk_level()`** — el color (verde/ámbar/rojo/azul) se **deduce del texto de `risk`**:
    empieza por "Consulta" sin "modific/cambia/extrae/ o " → `read`; "Consulta…"/"Acceso…" → `mixed`;
    resto → `write`; `gui` → `gui`. Elegir bien la redacción de `risk` determina si se pide confirmación.
+   `LEVEL_FILTERS` define los botones «Ver» (Todos/Consulta/Mixtos/Modifican); los `gui` solo salen en «Todos».
 4. **`REQUIRED_ARGS`** — argumentos mínimos (semáforo rojo bloquea ▶ Ejecutar). Entero o dict por opción;
    las claves del dict deben coincidir con elementos de `actions`.
 5. **Escáner de puertos** (`parse_targets`, `parse_ports`, `Scanner`, `open_port_scanner`) — ventana
@@ -53,6 +56,10 @@ Preferencias del usuario: `~/.local/share/linux-command-center/preferences.json`
 6. **`class App`** — interfaz: `build_ui`, `refresh_list`, `show_item`, `update_preview`
    (construye la orden: `[sudo] cmd [target_prefix arg] action arg extra`), `update_light` (semáforo),
    `needs_confirmation` (política de seguridad), `execute_in_terminal`, `launch_gui`.
+7. **Cuadro «Resultado»** — `execute_in_terminal` envuelve la orden con `script -qefc … <log>` dentro del
+   terminal (sigue siendo un pty: sudo y colores funcionan) y escribe el código de salida en `<log>.rc`.
+   `poll_output` lee el log cada 300 ms y `clean_output` quita cabecera/pie de `script`, códigos ANSI,
+   `\r` y retrocesos. Los programas de `FULLSCREEN` no se capturan. Temporales en `self.tmpdir` (se borra al salir).
 
 ## Política de ejecución (no relajar sin que lo pida el usuario)
 
@@ -67,6 +74,7 @@ Preferencias del usuario: `~/.local/share/linux-command-center/preferences.json`
 - **Nuevo comando**: añadir el `dict` en `COMMANDS` dentro de su bloque de categoría; si recibe rutas,
   entrada en `BROWSE`; si necesita argumentos, entrada en `REQUIRED_ARGS`; si el paquete apt no se
   llama como el ejecutable, `pkg=`. Después ejecutar los tests.
+  Añadir también su texto en `KIDS`; si es de pantalla completa, a `FULLSCREEN`.
 - **Nueva categoría**: basta con usar un `cat` nuevo.
 - **Nueva herramienta interna**: seguir el patrón de `internal="port_scanner"` (casos especiales en
   `update_preview`, `execute_in_terminal` y `open_scanner`).

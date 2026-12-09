@@ -3,6 +3,13 @@
 Aplicación gráfica local para Linux Mint. Incluye buscador, categorías, explicaciones,
 ejemplos, nivel de riesgo, favoritos y constructor interactivo de comandos.
 
+## Uso
+
+- **▶ Ejecutar** (botón verde): abre el comando en una ventana de terminal. El semáforo indica si está listo o falta algún argumento.
+- **Ver: Todos / Consulta / Mixtos / Modifican**: filtra la lista por color (verde, naranja o rojo).
+- **Explicado fácil**: cada comando tiene una explicación sencilla, pensada para chicos y chicas de 12 a 15 años.
+- **Resultado**: muestra una copia de la salida del comando (con barra de desplazamiento) y permite copiarla al portapapeles. Los programas a pantalla completa (`top`, `htop`, `ssh`, `picocom`) solo se ven en el terminal.
+
 ## Instalación
 
 1. Extrae el ZIP en una carpeta.

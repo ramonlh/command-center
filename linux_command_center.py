@@ -3,9 +3,12 @@
 # Explica, construye y copia comandos; los ejecuta en un terminal tras confirmar
 # (las consultas seguras se ejecutan sin preguntar, ver needs_confirmation).
 
+import atexit
 import json
+import re
 import shlex
 import os
+import tempfile
 import shutil
 import subprocess
 import csv
@@ -472,6 +475,117 @@ COMMANDS = [
          builder=dict(actions=[""], target="ID remoto (opcional)", default="")),
 ]
 
+# Explicaciones sencillas (para chicos y chicas de 12-15 años), una por comando.
+KIDS = {
+    # Archivos y directorios
+    "ls": "Es como abrir una carpeta y mirar qué hay dentro, pero escrito. Te enseña la lista de archivos y carpetas que hay en un sitio.",
+    "cp": "Hace una fotocopia de un archivo o carpeta y la pone donde tú digas. El original no se toca.",
+    "mv": "Sirve para mover un archivo a otro sitio o para cambiarle el nombre, como arrastrarlo en el escritorio.",
+    "rm": "Borra archivos. ¡Ojo! No van a la papelera: desaparecen de verdad. Úsalo solo si estás seguro.",
+    "mkdir": "Crea una carpeta nueva, como cuando haces clic en «Nueva carpeta».",
+    "find": "Es un detective que busca archivos por su nombre o tipo, mirando dentro de todas las subcarpetas.",
+    "du": "Te dice cuánto espacio ocupa una carpeta, para descubrir qué está llenando el disco.",
+    "rsync": "Copia carpetas de forma lista: solo copia lo que ha cambiado desde la última vez. Ideal para copias de seguridad.",
+    "stat": "Es la «ficha técnica» de un archivo: cuánto pesa, quién es su dueño y cuándo se cambió por última vez.",
+    "file": "Adivina qué tipo de archivo es mirando su contenido, aunque tenga un nombre o una extensión engañosa.",
+    "sha256sum": "Calcula la «huella dactilar» de un archivo. Si cambia un solo byte, la huella es otra; así sabes si una descarga llegó bien.",
+    "diff": "Juega a las «diferencias» entre dos archivos y te enseña qué líneas cambian.",
+    "ln": "Crea un acceso directo a un archivo o carpeta, para llegar a él desde otro sitio sin copiarlo.",
+    "zip": "Mete archivos en una «maleta» comprimida .zip que ocupa menos y se envía más fácil.",
+    "unzip": "Abre una maleta .zip: te enseña lo que hay dentro o lo saca a una carpeta.",
+    "wc": "Cuenta cuántas líneas, palabras o letras tiene un texto. Útil para saber si llegas al mínimo de un trabajo.",
+    # Desarrollo
+    "git": "Es la «máquina del tiempo» de los programadores: guarda cada versión del código y permite trabajar en equipo.",
+    "cmake": "Prepara y construye un programa a partir de su código fuente, como seguir las instrucciones de un kit de montaje.",
+    "make": "Sigue una receta (el Makefile) para convertir el código fuente en un programa que se puede usar.",
+    # Discos y almacenamiento
+    "lsblk": "Enseña los discos y pendrives conectados y cómo están divididos en partes (particiones).",
+    "blkid": "Muestra el «DNI» (UUID) de cada partición y qué formato tiene.",
+    "mount": "Conecta un disco o pendrive a una carpeta para poder ver lo que contiene.",
+    "findmnt": "Enseña, en forma de árbol, qué discos están conectados y en qué carpeta.",
+    "smartctl": "Hace un chequeo médico al disco duro para ver si está sano o empieza a fallar.",
+    "zpool": "Revisa el estado de los «pools» ZFS, un sistema que junta varios discos y protege los datos.",
+    "zfs": "Lista las partes de un sistema ZFS y sus «instantáneas», que son fotos de los datos para volver atrás.",
+    # Hardware y puertos serie
+    "lsusb": "Lista todo lo que tienes enchufado por USB: ratón, teclado, móvil, placas Arduino…",
+    "lspci": "Lista las piezas que hay dentro del ordenador: tarjeta gráfica, de red, de sonido…",
+    "sensors": "Es el termómetro del ordenador: dice la temperatura del procesador y la velocidad de los ventiladores.",
+    "dmesg": "Es el diario del cerebro del sistema (el kernel). Ahí apunta, por ejemplo, cuándo conectas un USB o si algo falla.",
+    "puertos serie": "Muestra los puertos serie USB, que son los «cables de conversación» con placas como Arduino o ESP32.",
+    "groups": "Te dice a qué «clubes» (grupos) perteneces. Algunos dan permisos especiales, como usar puertos serie.",
+    "picocom": "Abre un chat de texto con un aparato conectado por puerto serie, como un ESP32. Para salir: Ctrl+A y luego Ctrl+X.",
+    # Logs y utilidades
+    "grep": "Es como el «Buscar» (Ctrl+F) pero dentro de muchos archivos a la vez: encuentra las líneas con la palabra que pides.",
+    "tail": "Enseña las últimas líneas de un archivo. Con -f se queda mirando y te enseña lo nuevo según llega.",
+    "tar": "Empaqueta muchos archivos en uno solo (y puede comprimirlo), o los desempaqueta.",
+    "date": "Te dice la fecha y la hora del ordenador.",
+    # Procesos y rendimiento
+    "ps": "Enseña la lista de programas que están funcionando ahora mismo en el ordenador.",
+    "pgrep": "Busca si un programa está en marcha y te dice su número (PID).",
+    "kill": "Le pide a un programa que se cierre, o lo obliga si se ha quedado colgado. Cuidado con cuál cierras.",
+    "htop": "Es como el administrador de tareas, pero a colores dentro del terminal. Para salir, pulsa q.",
+    "top": "Muestra en directo qué programas usan más procesador y memoria. Para salir, pulsa q.",
+    # Programas gráficos
+    "nemo": "Abre el explorador de archivos de Linux Mint, con sus ventanas y carpetas de siempre.",
+    "xdg-open": "Abre un archivo con su programa de siempre: una foto con el visor, una web con el navegador…",
+    "xed": "Abre el editor de texto, como un bloc de notas.",
+    "xreader": "Abre el lector de PDF y documentos.",
+    "gnome-terminal": "Abre otra ventana de terminal, donde se escriben órdenes como estas.",
+    "gnome-system-monitor": "Abre el monitor del sistema: verás qué programas gastan más memoria y procesador.",
+    "gnome-disks": "Abre la herramienta de discos para ver los discos, su salud y sus particiones.",
+    "baobab": "Dibuja un mapa de colores de lo que ocupa cada carpeta, para saber qué llena el disco.",
+    "gparted": "Sirve para dividir y formatear discos. Es una herramienta potente: un error puede borrar datos.",
+    "timeshift": "Hace «fotos» del sistema para volver atrás si una actualización estropea algo.",
+    "mintupdate": "Abre el gestor de actualizaciones para tener el sistema al día y más seguro.",
+    "mintinstall": "Abre la tienda de programas de Linux Mint, donde puedes instalar aplicaciones gratis.",
+    "cinnamon-settings": "Abre la configuración del sistema: pantalla, sonido, red, teclado…",
+    "nm-connection-editor": "Abre el editor avanzado de conexiones de red, para configurar WiFi o cable a mano.",
+    "gnome-calculator": "Abre la calculadora. ¡También tiene modo científico para las clases de mates!",
+    "gnome-screenshot": "Hace una captura de pantalla: toda la pantalla, una ventana o la zona que elijas.",
+    "firefox": "Abre el navegador de internet Firefox.",
+    "freecad": "Abre FreeCAD, un programa para diseñar piezas en 3D (por ejemplo, para imprimirlas).",
+    "qtcreator": "Abre Qt Creator, un programa para escribir y probar aplicaciones en C++.",
+    "anydesk": "Abre AnyDesk, que permite ver y manejar otro ordenador a distancia (o que te ayuden en el tuyo).",
+    # Programas y paquetes
+    "apt": "Es la tienda de programas, pero escrita: busca, instala, actualiza o quita programas. Para cambiar cosas pide contraseña de administrador.",
+    "dpkg": "Mira o instala paquetes .deb, que son como los instaladores de programas de Linux.",
+    "flatpak": "Otra tienda de aplicaciones que vienen en «cajitas» aisladas del resto del sistema.",
+    "apt list": "Hace una lista de los programas instalados o de los que tienen actualizaciones pendientes.",
+    # Redes y WiFi
+    "ip": "Te dice la dirección de tu ordenador en la red (su «dirección postal») y cómo está conectado.",
+    "nmcli": "Controla el WiFi y las conexiones de red escribiendo, sin usar el icono de la barra.",
+    "escáner de puertos": "Mira qué «puertas» (puertos) tiene abiertas un aparato de tu red. Úsalo solo en tu casa o con permiso.",
+    "ping": "Manda un «¿hola, estás ahí?» a otro ordenador o web y mide cuánto tarda en contestar.",
+    "ss": "Enseña qué programas están usando la red y por qué «puertas» (puertos) escuchan.",
+    "ip route": "Muestra el «mapa de carreteras» que siguen los datos para salir a internet.",
+    "traceroute": "Enseña por cuántos «saltos» (aparatos de red) pasan tus datos hasta llegar a una web.",
+    "curl": "Habla con una página web desde el terminal para ver si responde o qué devuelve.",
+    "host": "Traduce el nombre de una web a su número IP, como buscar un teléfono en la agenda.",
+    "nc": "Comprueba si una «puerta» concreta (un puerto) de otro ordenador está abierta.",
+    # Seguridad y acceso remoto
+    "sudo": "Es la «llave de administrador»: permite hacer cosas importantes del sistema. Pide tu contraseña, así que piensa antes de usarla.",
+    "ssh": "Abre una conexión segura a otro ordenador y lo manejas desde aquí, como si estuvieras delante.",
+    "tailscale": "Crea una red privada y segura entre tus aparatos, aunque estén en sitios distintos.",
+    "chmod": "Cambia quién puede leer, modificar o ejecutar un archivo, como poner o quitar candados.",
+    "chown": "Cambia el dueño de un archivo o carpeta.",
+    "ssh-copy-id": "Copia tu «llave» a otro ordenador para poder entrar por SSH sin escribir la contraseña cada vez.",
+    "scp": "Copia archivos de un ordenador a otro a través de una conexión segura.",
+    # Servicios systemd
+    "systemctl": "Controla los servicios, que son programas que funcionan en segundo plano (como la impresora o el WiFi).",
+    "systemctl list-units": "Hace la lista de los servicios que hay y te dice si alguno ha fallado.",
+    "systemd-analyze": "Te dice cuánto tarda el ordenador en arrancar y qué partes lo hacen más lento.",
+    "systemctl --user": "Controla los servicios de tu usuario, sin necesidad de ser administrador.",
+    # Sistema y diagnóstico
+    "uname": "Te dice qué versión del «motor» de Linux (el kernel) usa el ordenador.",
+    "inxi": "Hace un informe completo del ordenador: procesador, memoria, gráfica, discos… ¡Su DNI técnico!",
+    "free": "Dice cuánta memoria RAM está usada y cuánta queda libre.",
+    "df": "Dice cuánto espacio queda libre en cada disco.",
+    "journalctl": "Es el «diario» donde el sistema apunta todo lo que pasa. Muy útil para averiguar por qué algo falló.",
+    "uptime": "Te dice cuánto tiempo lleva encendido el ordenador sin apagarse.",
+    "hostnamectl": "Enseña el nombre del ordenador y datos básicos del sistema.",
+    "lsb_release": "Te dice qué versión de Linux Mint (o Ubuntu) tienes instalada.",
+}
+
 # Selector de archivos/carpetas para los comandos que reciben rutas.
 # kinds: botones que se muestran ("file", "dir").
 # append: añade la ruta al texto existente (comandos con varios argumentos,
@@ -527,6 +641,47 @@ LEVELS = {
     "gui":   dict(label="Programa gráfico",    fg="#1565c0"),  # azul
 }
 MISSING_FG = "#9aa3ad"  # gris: programa no instalado
+
+# Botones de filtro por color: (clave, texto, niveles que muestra, color).
+LEVEL_FILTERS = [
+    ("all",   "Todos",       None,      "#5b6775"),
+    ("read",  "● Consulta",  {"read"},  LEVELS["read"]["fg"]),
+    ("mixed", "● Mixtos",    {"mixed"}, LEVELS["mixed"]["fg"]),
+    ("write", "● Modifican", {"write"}, LEVELS["write"]["fg"]),
+]
+
+# Programas de pantalla completa: su salida solo tiene sentido en el terminal,
+# así que no se copia al cuadro de resultado.
+FULLSCREEN = {"top", "htop", "picocom", "ssh"}
+
+MAX_OUTPUT = 512 * 1024  # bytes finales del registro que se muestran
+_ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]"      # CSI (colores, cursor)
+                      r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"  # OSC (título)
+                      r"|\x1b[@-Z\\-_]")             # otras secuencias cortas
+
+
+def clean_output(raw):
+    """Convierte el registro de `script` en texto legible: quita la cabecera
+    y el pie de `script`, los códigos de color y resuelve los retornos de carro
+    (barras de progreso) quedándose con lo último escrito en cada línea."""
+    text = _ANSI_RE.sub("", raw).replace("\r\n", "\n")
+    lines = []
+    for line in text.split("\n"):
+        if "\r" in line:
+            line = line.rsplit("\r", 1)[-1] or line.rstrip("\r").rsplit("\r", 1)[-1]
+        while re.search(r"[^\x08]\x08", line):  # retroceso: borra el carácter anterior
+            line = re.sub(r"[^\x08]\x08", "", line, count=1)
+        line = line.replace("\b", "")
+        lines.append(line)
+    if lines and lines[0].startswith("Script ") and "COMMAND=" in lines[0]:
+        lines = lines[1:]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if lines and lines[-1].startswith("Script "):
+        lines.pop()
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines)
 
 def risk_level(item):
     if item.get("gui"):
@@ -1008,8 +1163,8 @@ class App:
     def __init__(self, root):
         self.root = root
         self.root.title(APP_NAME)
-        self.root.geometry("560x432")
-        self.root.minsize(480, 360)
+        self.root.geometry("620x640")
+        self.root.minsize(500, 420)
         self.root.configure(bg="#f2f4f7")
         self.prefs = self.load_prefs()
         self.current = None
@@ -1020,6 +1175,10 @@ class App:
         self.target = tk.StringVar()
         self.extra = tk.StringVar()
         self.only_favs = tk.BooleanVar(value=False)
+        self.level_filter = tk.StringVar(value="all")
+        self.run = None  # ejecución cuya salida se muestra en «Resultado»
+        self.tmpdir = tempfile.mkdtemp(prefix="lcc-")
+        atexit.register(shutil.rmtree, self.tmpdir, ignore_errors=True)
         self.build_ui()
         self.refresh_list()
         self.root.bind("<Control-f>", lambda e: self.search_entry.focus_set())
@@ -1042,6 +1201,7 @@ class App:
             canvas.itemconfigure(win, width=event.width)
             wrap = max(event.width - 25, 150)
             self.summary_label.configure(wraplength=wrap)
+            self.kids_label.configure(wraplength=wrap - 12)
             self.target_hint.configure(wraplength=max(wrap - 90, 120))
             self.warning_label.configure(wraplength=wrap)
         canvas.bind("<Configure>", on_canvas_resize)
@@ -1080,6 +1240,13 @@ class App:
         style.configure("Treeview", rowheight=22, font=("Sans", 9))
         style.configure("Treeview.Heading", font=("Sans", 10, "bold"))
         style.configure("TButton", padding=(4, 2))
+        # Botón Ejecutar destacado: verde, negrita y más grande.
+        style.configure("Run.TButton", font=("Sans", 11, "bold"), padding=(12, 5),
+                        foreground="white", background="#2e7d32",
+                        bordercolor="#1b5e20", lightcolor="#43a047", darkcolor="#1b5e20")
+        style.map("Run.TButton",
+                  background=[("disabled", "#c8cdd3"), ("pressed", "#1b5e20"), ("active", "#388e3c")],
+                  foreground=[("disabled", "#7d8691")])
 
         searchbar = ttk.Frame(self.root, padding=(6, 5))
         searchbar.pack(fill="x")
@@ -1094,6 +1261,17 @@ class App:
         category_box.bind("<<ComboboxSelected>>", lambda e: self.refresh_list())
         ttk.Checkbutton(searchbar, text="★ Favoritos", variable=self.only_favs,
                         command=self.refresh_list).pack(side="left", padx=4)
+
+        filters = ttk.Frame(self.root, padding=(6, 0, 6, 5))
+        filters.pack(fill="x")
+        ttk.Label(filters, text="Ver").pack(side="left", padx=(0, 4))
+        for key, text, _levels, color in LEVEL_FILTERS:
+            tk.Radiobutton(filters, text=text, value=key, variable=self.level_filter,
+                           indicatoron=0, command=self.refresh_list,
+                           font=("Sans", 9, "bold"), fg=color, selectcolor="#dfe6ee",
+                           activeforeground=color, bg="#f2f4f7", relief="raised",
+                           offrelief="flat", bd=1, padx=7, pady=1, cursor="hand2"
+                           ).pack(side="left", padx=1)
 
         panes = ttk.Panedwindow(self.root, orient="horizontal")
         panes.pack(fill="both", expand=True, padx=6, pady=(0, 6))
@@ -1114,10 +1292,11 @@ class App:
         # Barra de botones arriba
         buttons = ttk.Frame(right)
         buttons.pack(fill="x", pady=(0, 4))
+        self.exec_button = ttk.Button(buttons, text="▶ Ejecutar", style="Run.TButton",
+                                      command=self.execute_in_terminal, cursor="hand2")
+        self.exec_button.pack(side="left", padx=(0, 6))
         ttk.Button(buttons, text="Copiar", command=self.copy_command).pack(side="left")
-        self.exec_button = ttk.Button(buttons, text="▶ Ejecutar", command=self.execute_in_terminal)
-        self.exec_button.pack(side="left", padx=4)
-        ttk.Button(buttons, text="Limpiar", command=self.clear_builder).pack(side="left")
+        ttk.Button(buttons, text="Limpiar", command=self.clear_builder).pack(side="left", padx=(4, 0))
         self.light = tk.Label(buttons, text="●", font=("Sans", 15), fg="#9aa3ad", bg="#f2f4f7")
         self.light.pack(side="left", padx=(8, 2))
         self.light_text = tk.Label(buttons, text="", font=("Sans", 8, "bold"), fg="#5b6775", bg="#f2f4f7")
@@ -1140,6 +1319,10 @@ class App:
                                    relief="flat", bg="#e9eef3", padx=5, pady=3)
         self.params_text.pack(fill="x", pady=(0, 3))
         self.params_text.configure(state="disabled")
+        self.kids_label = tk.Label(right, text="", justify="left", anchor="w", wraplength=320,
+                                   font=("Sans", 9), bg="#fff6d6", fg="#4a3b00",
+                                   padx=6, pady=4)
+        self.kids_label.pack(fill="x", pady=(0, 3))
 
         ttk.Separator(right).pack(fill="x", pady=3)
         form = ttk.Frame(right)
@@ -1176,9 +1359,39 @@ class App:
                                        wraplength=330, foreground="#8b3b20", font=("Sans", 8))
         self.warning_label.pack(anchor="w")
 
+        out_head = ttk.Frame(right)
+        out_head.pack(fill="x", pady=(8, 2))
+        ttk.Label(out_head, text="Resultado", font=("Sans", 9, "bold")).pack(side="left")
+        self.out_status = tk.Label(out_head, text="", font=("Sans", 8, "bold"),
+                                   fg="#5b6775", bg="#f2f4f7")
+        self.out_status.pack(side="left", padx=6)
+        ttk.Button(out_head, text="Borrar", command=self.clear_output).pack(side="right")
+        ttk.Button(out_head, text="📋 Copiar resultado",
+                   command=self.copy_output).pack(side="right", padx=(0, 4))
+        out_box = ttk.Frame(right)
+        out_box.pack(fill="both", expand=True)
+        self.output = tk.Text(out_box, height=12, width=30, wrap="none", font=("Monospace", 9),
+                              bg="#1e2329", fg="#e6e6e6", insertbackground="#e6e6e6",
+                              relief="flat", padx=5, pady=4)
+        out_y = ttk.Scrollbar(out_box, orient="vertical", command=self.output.yview)
+        out_x = ttk.Scrollbar(out_box, orient="horizontal", command=self.output.xview)
+        self.output.configure(yscrollcommand=out_y.set, xscrollcommand=out_x.set)
+        out_y.pack(side="right", fill="y")
+        out_x.pack(side="bottom", fill="x")
+        self.output.pack(side="left", fill="both", expand=True)
+        self.output.configure(state="disabled")
+        # La rueda del ratón desplaza el resultado, no el panel entero.
+        self.output.bind("<Button-4>", lambda e: (self.output.yview_scroll(-3, "units"), "break")[1])
+        self.output.bind("<Button-5>", lambda e: (self.output.yview_scroll(3, "units"), "break")[1])
+        self.output.bind("<Shift-Button-4>", lambda e: (self.output.xview_scroll(-3, "units"), "break")[1])
+        self.output.bind("<Shift-Button-5>", lambda e: (self.output.xview_scroll(3, "units"), "break")[1])
+        self.output.bind("<MouseWheel>", lambda e: (self.output.yview_scroll(-1 if e.delta > 0 else 1, "units"), "break")[1])
+
     def refresh_list(self):
         query = self.search.get().strip().lower()
         cat = self.category.get()
+        levels = next((lv for key, _t, lv, _c in LEVEL_FILTERS
+                       if key == self.level_filter.get()), None)
         self.filtered = []
         self.listbox.delete(0, "end")
         for item in COMMANDS:
@@ -1186,7 +1399,10 @@ class App:
                 continue
             if self.only_favs.get() and item["name"] not in self.prefs.get("favorites", []):
                 continue
-            haystack = " ".join([item["name"], item["cat"], item["summary"], item["params"]]).lower()
+            if levels is not None and risk_level(item) not in levels:
+                continue
+            haystack = " ".join([item["name"], item["cat"], item["summary"], item["params"],
+                                 KIDS.get(item["name"], "")]).lower()
             if query and query not in haystack:
                 continue
             self.filtered.append(item)
@@ -1201,6 +1417,7 @@ class App:
             self.current = None
             self.title_label.configure(text="Sin resultados")
             self.summary_label.configure(text="No hay comandos que coincidan con la búsqueda.")
+            self.kids_label.configure(text="")
             self.fav_button.configure(state="disabled")
 
     def select_command(self, _event=None):
@@ -1216,6 +1433,8 @@ class App:
         self.params_text.delete("1.0", "end")
         self.params_text.insert("1.0", item["params"])
         self.params_text.configure(state="disabled")
+        kids = KIDS.get(item["name"], "")
+        self.kids_label.configure(text=f"🧒 Explicado fácil: {kids}" if kids else "")
         self.risk_label.configure(text=item["risk"], bg=LEVELS[risk_level(item)]["fg"])
         is_fav = item["name"] in self.prefs.get("favorites", [])
         self.fav_button.configure(text="★" if is_fav else "☆", state="normal")
@@ -1488,6 +1707,9 @@ class App:
             messagebox.showerror(APP_NAME, f"No se pudo abrir el programa:\n{exc}")
             return
         self.add_recent(command)
+        self.stop_capture()
+        self.set_output(f"$ {command}\n\nPrograma gráfico abierto en su propia ventana.",
+                        "Abierto", "#1565c0")
 
     def execute_in_terminal(self):
         if not self.current:
@@ -1538,8 +1760,22 @@ class App:
 
         # El comando se ejecuta dentro del terminal para permitir interacción
         # normal con sudo, programas interactivos y procesos largos.
-        shell_script = f'''{command}
-result=$?
+        # `script` lo ejecuta en un pseudoterminal (colores, sudo y programas
+        # interactivos siguen funcionando) y guarda una copia de la salida que
+        # se muestra en el cuadro «Resultado».
+        capture = (shutil.which("script")
+                   and self.current["name"] not in FULLSCREEN
+                   and self.current.get("cmd", self.current["name"]).split()[0] not in FULLSCREEN)
+        if capture:
+            self.stop_capture()
+            fd, log = tempfile.mkstemp(prefix="run-", suffix=".log", dir=self.tmpdir)
+            os.close(fd)
+            rc = log + ".rc"
+            run_line = (f"SHELL=/bin/bash script -qefc {shlex.quote(command)} {shlex.quote(log)}\n"
+                        f"result=$?\nprintf '%s' \"$result\" > {shlex.quote(rc)}\n")
+        else:
+            run_line = f"{command}\nresult=$?\n"
+        shell_script = run_line + f'''
 printf '\\n\\033[1;36mProceso terminado. Código de salida: %s\\033[0m\\n' "$result"
 printf '\\nPulsa INTRO para cerrar esta ventana...'
 read -r _
@@ -1556,14 +1792,92 @@ read -r _
             else:
                 args = [terminal, "-e", "bash", "-lc", shell_script]
             subprocess.Popen(args, start_new_session=True)
-            recent = self.prefs.setdefault("recent", [])
-            if command in recent:
-                recent.remove(command)
-            recent.insert(0, command)
-            self.prefs["recent"] = recent[:30]
-            self.save_prefs()
+            self.add_recent(command)
         except Exception as exc:
             messagebox.showerror(APP_NAME, f"No se pudo abrir el terminal:\n{exc}")
+            return
+        if capture:
+            self.run = dict(command=command, log=log, rc=rc, size=-1, id=None)
+            self.set_output(f"$ {command}\n", "⏳ En curso…", "#b86e00")
+            self.poll_output()
+        else:
+            self.stop_capture()
+            why = ("Programa interactivo: su salida se ve en la ventana del terminal."
+                   if shutil.which("script") else
+                   "No se puede capturar la salida (falta «script», paquete bsdutils).")
+            self.set_output(f"$ {command}\n\n{why}", "En el terminal", "#5b6775")
+
+    # ----- Cuadro «Resultado» -----
+    def set_output(self, text, status="", color="#5b6775", keep_view=False):
+        at_end = self.output.yview()[1] >= 0.999
+        top = self.output.yview()[0]
+        self.output.configure(state="normal")
+        self.output.delete("1.0", "end")
+        self.output.insert("1.0", text)
+        self.output.configure(state="disabled")
+        if keep_view and not at_end:
+            self.output.yview_moveto(top)
+        else:
+            self.output.see("end")
+            self.output.xview_moveto(0)
+        self.out_status.configure(text=status, fg=color)
+
+    def stop_capture(self):
+        if self.run and self.run.get("id"):
+            self.root.after_cancel(self.run["id"])
+        self.run = None
+
+    def poll_output(self):
+        """Lee periódicamente el registro de la ejecución en curso."""
+        run = self.run
+        if not run:
+            return
+        run["id"] = None
+        done = os.path.exists(run["rc"])
+        try:
+            size = os.path.getsize(run["log"])
+        except OSError:
+            size = 0
+        if size != run["size"] or done:
+            run["size"] = size
+            with open(run["log"], "rb") as f:
+                if size > MAX_OUTPUT:
+                    f.seek(size - MAX_OUTPUT)
+                raw = f.read().decode("utf-8", errors="replace")
+            body = clean_output(raw)
+            if size > MAX_OUTPUT:
+                body = "[… se muestran solo las últimas líneas …]\n" + body.split("\n", 1)[-1]
+            status, color = "⏳ En curso…", "#b86e00"
+            if done:
+                try:
+                    code = open(run["rc"]).read().strip()
+                except OSError:
+                    code = "?"
+                ok = code == "0"
+                status = "✔ Terminado (código 0)" if ok else f"✘ Terminado con código {code}"
+                color = "#2e7d32" if ok else "#c62828"
+            self.set_output(f"$ {run['command']}\n{body}", status, color, keep_view=True)
+        if done:
+            self.run = None
+        else:
+            run["id"] = self.root.after(300, self.poll_output)
+
+    def copy_output(self):
+        text = self.output.get("1.0", "end").strip()
+        if not text:
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self.root.update()
+        status = self.out_status.cget("text")
+        color = self.out_status.cget("fg")
+        self.out_status.configure(text="📋 Copiado", fg="#1565c0")
+        self.root.after(1200, lambda: self.out_status.configure(text=status, fg=color)
+                        if self.out_status.cget("text") == "📋 Copiado" else None)
+
+    def clear_output(self):
+        self.stop_capture()
+        self.set_output("", "")
 
     def open_scanner(self, autostart=False):
         """Abre el escáner de puertos con los datos del constructor si el
@@ -1575,6 +1889,10 @@ read -r _
         else:
             autostart = False
         open_port_scanner(self.root, targets, ports, autostart)
+        if autostart:
+            self.stop_capture()
+            self.set_output("El escáner de puertos muestra sus resultados en su propia ventana.",
+                            "Escáner abierto", "#1565c0")
 
     def clear_builder(self):
         if not self.current:

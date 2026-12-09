@@ -64,6 +64,34 @@ class CatalogTest(unittest.TestCase):
                 self.assertTrue(set(cfg["kinds"]) <= {"file", "dir"})
 
 
+class KidsTest(unittest.TestCase):
+    def test_every_command_has_kids_text(self):
+        names = {c["name"] for c in lcc.COMMANDS}
+        self.assertEqual(names - set(lcc.KIDS), set(), "Comandos sin explicación fácil")
+        self.assertEqual(set(lcc.KIDS) - names, set(), "Explicaciones de comandos inexistentes")
+        for name, text in lcc.KIDS.items():
+            with self.subTest(cmd=name):
+                self.assertTrue(text.strip())
+
+
+class LevelFiltersTest(unittest.TestCase):
+    def test_filters_use_known_levels(self):
+        for key, _text, levels, _color in lcc.LEVEL_FILTERS:
+            if levels is not None:
+                self.assertTrue(levels <= set(lcc.LEVELS), key)
+
+
+class CleanOutputTest(unittest.TestCase):
+    def test_strips_script_header_footer(self):
+        raw = ('Script iniciado en 2026-12-09 [COMMAND="ls" <no ejecutado en terminal>]\n'
+               "hola\r\n\r\nScript terminado en 2026-12-09 [CODE=\"0\"]\n")
+        self.assertEqual(lcc.clean_output(raw), "hola")
+
+    def test_colors_carriage_return_and_backspace(self):
+        raw = "\x1b[01;34mdir\x1b[0m\r\n10%\r50%\r100%\r\nab\x08c\r\n"
+        self.assertEqual(lcc.clean_output(raw), "dir\n100%\nac")
+
+
 class ParsersTest(unittest.TestCase):
     def test_parse_ports(self):
         self.assertEqual(sorted(lcc.parse_ports("22,80-82")), [22, 80, 81, 82])
