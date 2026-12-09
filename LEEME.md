@@ -9,6 +9,7 @@ ejemplos, nivel de riesgo, favoritos y constructor interactivo de comandos.
 - **Ver: Todos / Consulta / Mixtos / Modifican / Programas / Tareas**: filtra la lista por color (verde, naranja, rojo, azul o morado).
 - **Tareas** (morado): comandos completos o pequeños scripts que resuelven una tarea entera, como actualizar todo el sistema, limpiar espacio, hacer un diagnóstico de red o guardar una copia de una carpeta. El script completo aparece en la vista previa antes de ejecutarlo. Si una tarea solo consulta, se ejecuta sin preguntar; si modifica algo, pide confirmación.
 - **Explicado fácil**: cada comando tiene una explicación sencilla, pensada para chicos y chicas de 12 a 15 años.
+- **Ver terminal** (casilla junto a Ejecutar, se recuerda): si está desmarcada, el comando se ejecuta en segundo plano, sin abrir ninguna ventana, y su salida aparece solo en «Resultado». **■ Detener** termina el comando (útil con `tail -f`, `dmesg -Tw`…). Si hace falta `sudo`, la contraseña se pide con una ventana. Los programas interactivos (`top`, `htop`, `ssh`, `picocom`) se abren siempre en el terminal. Sin terminal no se puede responder a preguntas como «¿Desea continuar? [S/n]»: para esos comandos, marca la casilla.
 - **Resultado**: muestra una copia de la salida del comando (con barra de desplazamiento) y permite copiarla al portapapeles. Los programas a pantalla completa (`top`, `htop`, `ssh`, `picocom`) solo se ven en el terminal.
 
 ## Instalación

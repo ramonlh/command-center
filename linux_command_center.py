@@ -787,6 +787,41 @@ _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]"      # CSI (colores, cursor)
                       r"|\x1b[@-Z\\-_]")             # otras secuencias cortas
 
 
+def descendants(pid):
+    """PID de todos los procesos que cuelgan de `pid` (hijos, nietos...)."""
+    children = {}
+    for entry in os.listdir("/proc"):
+        if entry.isdigit():
+            try:
+                with open(f"/proc/{entry}/stat") as f:
+                    ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+            except (OSError, IndexError, ValueError):
+                continue
+            children.setdefault(ppid, []).append(int(entry))
+    found, pending = [], [pid]
+    while pending:
+        for child in children.get(pending.pop(), []):
+            found.append(child)
+            pending.append(child)
+    return found
+
+
+def terminate_tree(proc, sig=None):
+    """Envía la señal al proceso y a todo lo que ha lanzado (los hijos de
+    `script` viven en otra sesión y no reciben las señales de su padre)."""
+    import signal
+    sig = sig or signal.SIGTERM
+    for pid in reversed(descendants(proc.pid)):
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            pass
+    try:
+        proc.send_signal(sig)
+    except OSError:
+        pass
+
+
 def clean_output(raw):
     """Convierte el registro de `script` en texto legible: quita la cabecera
     y el pie de `script`, los códigos de color y resuelve los retornos de carro
@@ -1309,6 +1344,7 @@ class App:
         self.extra = tk.StringVar()
         self.only_favs = tk.BooleanVar(value=False)
         self.level_filter = tk.StringVar(value="all")
+        self.show_terminal = tk.BooleanVar(value=self.prefs.get("show_terminal", True))
         self.run = None  # ejecución cuya salida se muestra en «Resultado»
         self.tmpdir = tempfile.mkdtemp(prefix="lcc-")
         atexit.register(shutil.rmtree, self.tmpdir, ignore_errors=True)
@@ -1367,6 +1403,10 @@ class App:
             return json.loads(DATA_FILE.read_text())
         except Exception:
             return {"favorites": [], "recent": []}
+
+    def save_show_terminal(self):
+        self.prefs["show_terminal"] = self.show_terminal.get()
+        self.save_prefs()
 
     def save_prefs(self):
         DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -1438,6 +1478,8 @@ class App:
         self.exec_button.pack(side="left", padx=(0, 6))
         ttk.Button(buttons, text="Copiar", command=self.copy_command).pack(side="left")
         ttk.Button(buttons, text="Limpiar", command=self.clear_builder).pack(side="left", padx=(4, 0))
+        ttk.Checkbutton(buttons, text="Ver terminal", variable=self.show_terminal,
+                        command=self.save_show_terminal).pack(side="left", padx=(10, 0))
         self.light = tk.Label(buttons, text="●", font=("Sans", 15), fg="#9aa3ad", bg="#f2f4f7")
         self.light.pack(side="left", padx=(8, 2))
         self.light_text = tk.Label(buttons, text="", font=("Sans", 8, "bold"), fg="#5b6775", bg="#f2f4f7")
@@ -1507,6 +1549,9 @@ class App:
                                    fg="#5b6775", bg="#f2f4f7")
         self.out_status.pack(side="left", padx=6)
         ttk.Button(out_head, text="Borrar", command=self.clear_output).pack(side="right")
+        self.stop_button = ttk.Button(out_head, text="■ Detener", command=self.stop_running,
+                                      state="disabled")
+        self.stop_button.pack(side="right", padx=(0, 4))
         ttk.Button(out_head, text="📋 Copiar resultado",
                    command=self.copy_output).pack(side="right", padx=(0, 4))
         out_box = ttk.Frame(right)
@@ -1860,6 +1905,26 @@ class App:
         self.set_output(f"$ {command}\n\nPrograma gráfico abierto en su propia ventana.",
                         "Abierto", "#1565c0")
 
+    def find_terminal(self):
+        """Terminal configurado por el sistema o, si no, uno habitual."""
+        for candidate in ("x-terminal-emulator", "mate-terminal", "gnome-terminal", "xfce4-terminal", "xterm"):
+            terminal = shutil.which(candidate)
+            if terminal:
+                return terminal
+        return None
+
+    def askpass(self):
+        """Ayudante gráfico para que sudo pida la contraseña sin terminal."""
+        if not shutil.which("zenity"):
+            return None
+        path = os.path.join(self.tmpdir, "askpass.sh")
+        if not os.path.exists(path):
+            with open(path, "w") as f:
+                f.write("#!/bin/sh\nexec zenity --password "
+                        "--title='Linux Command Center: contraseña de administrador'\n")
+            os.chmod(path, 0o700)
+        return path
+
     def execute_in_terminal(self):
         if not self.current:
             return
@@ -1878,82 +1943,104 @@ class App:
             self.launch_gui(command)
             return
 
-        # Preferimos el terminal configurado por el sistema; después probamos
-        # terminales habituales de Linux Mint y otros escritorios Linux.
+        # `script` ejecuta el comando en un pseudoterminal (colores y sudo siguen
+        # funcionando) y guarda una copia de la salida para el cuadro «Resultado».
+        name = self.current["name"]
+        fullscreen = (name in FULLSCREEN
+                      or self.current.get("cmd", name).split()[0] in FULLSCREEN)
+        capture = bool(shutil.which("script")) and not fullscreen
+        uses_sudo = re.search(r"(^|[\s;&|(])sudo\b", command) is not None
+        # Sin terminal solo si se puede capturar la salida y, si hay sudo,
+        # pedir la contraseña con una ventana gráfica.
+        hidden = (not self.show_terminal.get() and capture
+                  and (not uses_sudo or self.askpass()))
+        note = ""
+        if not self.show_terminal.get() and not hidden:
+            note = ("Se abre en el terminal porque es un programa interactivo."
+                    if fullscreen else "Se abre en el terminal (no se puede ejecutar oculto).")
+
         terminal = None
-        for candidate in ("x-terminal-emulator", "mate-terminal", "gnome-terminal", "xfce4-terminal", "xterm"):
-            terminal = shutil.which(candidate)
-            if terminal:
-                break
-        if not terminal:
-            messagebox.showerror(
-                APP_NAME,
-                "No se ha encontrado un emulador de terminal.\n"
-                "En Linux Mint puedes instalar uno con: sudo apt install mate-terminal"
-            )
-            return
+        if not hidden:
+            terminal = self.find_terminal()
+            if not terminal:
+                messagebox.showerror(
+                    APP_NAME,
+                    "No se ha encontrado un emulador de terminal.\n"
+                    "En Linux Mint puedes instalar uno con: sudo apt install mate-terminal"
+                )
+                return
 
-        risk = self.current.get("risk", "Ejecución de comando")
-        if not self.needs_confirmation(command):
-            confirmed = True
-        else:
-            confirmed = messagebox.askyesno(
-                "Confirmar ejecución",
-                "Se abrirá una ventana de terminal y se ejecutará este comando:\n\n"
-                f"{command}\n\n"
-                f"Alcance indicado: {risk}.\n\n"
-                "Comprueba que el comando y sus argumentos son correctos. ¿Continuar?"
-            )
-        if not confirmed:
-            return
+        if self.needs_confirmation(command):
+            where = ("Se ejecutará en segundo plano, sin ventana de terminal;\n"
+                     "la salida aparecerá en «Resultado».") if hidden else \
+                    "Se abrirá una ventana de terminal y se ejecutará."
+            if not messagebox.askyesno(
+                    "Confirmar ejecución",
+                    f"{where}\n\n{command}\n\n"
+                    f"Alcance indicado: {self.current.get('risk', 'Ejecución de comando')}.\n\n"
+                    "Comprueba que el comando y sus argumentos son correctos. ¿Continuar?"):
+                return
 
-        # El comando se ejecuta dentro del terminal para permitir interacción
-        # normal con sudo, programas interactivos y procesos largos.
-        # `script` lo ejecuta en un pseudoterminal (colores, sudo y programas
-        # interactivos siguen funcionando) y guarda una copia de la salida que
-        # se muestra en el cuadro «Resultado».
-        capture = (shutil.which("script")
-                   and self.current["name"] not in FULLSCREEN
-                   and self.current.get("cmd", self.current["name"]).split()[0] not in FULLSCREEN)
+        log = rc = None
         if capture:
             self.stop_capture()
             fd, log = tempfile.mkstemp(prefix="run-", suffix=".log", dir=self.tmpdir)
             os.close(fd)
             rc = log + ".rc"
+
+        if hidden:
+            # Sin teclado: stdin vacío; sudo pregunta la contraseña con zenity.
+            inner = ('sudo() { command sudo -A "$@"; }\n' + command) if uses_sudo else command
+            env = dict(os.environ, SHELL="/bin/bash")
+            if uses_sudo:
+                env["SUDO_ASKPASS"] = self.askpass()
+            try:
+                proc = subprocess.Popen(["script", "-qefc", inner, log], env=env,
+                                        cwd=str(Path.home()), start_new_session=True,
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL)
+            except OSError as exc:
+                messagebox.showerror(APP_NAME, f"No se pudo ejecutar el comando:\n{exc}")
+                return
+            self.add_recent(command)
+            self.run = dict(command=command, log=log, rc=rc, size=-1, id=None, proc=proc)
+            self.set_output(f"$ {command}\n", "⏳ En curso (sin terminal)…", "#b86e00")
+            self.stop_button.configure(state="normal")
+            self.poll_output()
+            return
+
+        if capture:
             run_line = (f"SHELL=/bin/bash script -qefc {shlex.quote(command)} {shlex.quote(log)}\n"
                         f"result=$?\nprintf '%s' \"$result\" > {shlex.quote(rc)}\n")
         else:
             run_line = f"{command}\nresult=$?\n"
-        shell_script = run_line + f'''
+        shell_script = run_line + '''
 printf '\\n\\033[1;36mProceso terminado. Código de salida: %s\\033[0m\\n' "$result"
 printf '\\nPulsa INTRO para cerrar esta ventana...'
 read -r _
 '''
+        if terminal.endswith(("mate-terminal", "gnome-terminal")):
+            args = [terminal, "--", "bash", "-lc", shell_script]
+        elif terminal.endswith("xfce4-terminal"):
+            args = [terminal, "--command", f"bash -lc {shlex.quote(shell_script)}"]
+        else:
+            args = [terminal, "-e", "bash", "-lc", shell_script]
         try:
-            if terminal.endswith("mate-terminal"):
-                args = [terminal, "--", "bash", "-lc", shell_script]
-            elif terminal.endswith("gnome-terminal"):
-                args = [terminal, "--", "bash", "-lc", shell_script]
-            elif terminal.endswith("xfce4-terminal"):
-                args = [terminal, "--command", f"bash -lc {shlex.quote(shell_script)}"]
-            elif terminal.endswith("xterm"):
-                args = [terminal, "-e", "bash", "-lc", shell_script]
-            else:
-                args = [terminal, "-e", "bash", "-lc", shell_script]
             subprocess.Popen(args, start_new_session=True)
-            self.add_recent(command)
         except Exception as exc:
             messagebox.showerror(APP_NAME, f"No se pudo abrir el terminal:\n{exc}")
             return
+        self.add_recent(command)
         if capture:
-            self.run = dict(command=command, log=log, rc=rc, size=-1, id=None)
-            self.set_output(f"$ {command}\n", "⏳ En curso…", "#b86e00")
+            self.run = dict(command=command, log=log, rc=rc, size=-1, id=None, proc=None)
+            self.set_output(f"$ {command}\n" + (f"[{note}]\n" if note else ""),
+                            "⏳ En curso…", "#b86e00")
             self.poll_output()
         else:
             self.stop_capture()
-            why = ("Programa interactivo: su salida se ve en la ventana del terminal."
-                   if shutil.which("script") else
-                   "No se puede capturar la salida (falta «script», paquete bsdutils).")
+            why = note or ("Programa interactivo: su salida se ve en la ventana del terminal."
+                           if shutil.which("script") else
+                           "No se puede capturar la salida (falta «script», paquete bsdutils).")
             self.set_output(f"$ {command}\n\n{why}", "En el terminal", "#5b6775")
 
     # ----- Cuadro «Resultado» -----
@@ -1972,9 +2059,27 @@ read -r _
         self.out_status.configure(text=status, fg=color)
 
     def stop_capture(self):
+        """Deja de seguir la ejecución actual (la del terminal sigue abierta)."""
         if self.run and self.run.get("id"):
             self.root.after_cancel(self.run["id"])
+        if self.run and self.run.get("proc") and self.run["proc"].poll() is None:
+            terminate_tree(self.run["proc"])
         self.run = None
+        self.stop_button.configure(state="disabled")
+
+    def stop_running(self):
+        """Botón ■ Detener: termina el comando que se ejecuta sin terminal."""
+        run = self.run
+        proc = run and run.get("proc")
+        if proc and proc.poll() is None:
+            run["stopped"] = True
+            terminate_tree(proc)
+            # Si algo no atiende a SIGTERM en 1 s, se fuerza.
+            def force():
+                if proc.poll() is None:
+                    import signal
+                    terminate_tree(proc, signal.SIGKILL)
+            self.root.after(1000, force)
 
     def poll_output(self):
         """Lee periódicamente el registro de la ejecución en curso."""
@@ -1982,7 +2087,8 @@ read -r _
         if not run:
             return
         run["id"] = None
-        done = os.path.exists(run["rc"])
+        proc = run.get("proc")
+        done = proc.poll() is not None if proc else os.path.exists(run["rc"])
         try:
             size = os.path.getsize(run["log"])
         except OSError:
@@ -1998,16 +2104,22 @@ read -r _
                 body = "[… se muestran solo las últimas líneas …]\n" + body.split("\n", 1)[-1]
             status, color = "⏳ En curso…", "#b86e00"
             if done:
-                try:
-                    code = open(run["rc"]).read().strip()
-                except OSError:
-                    code = "?"
+                if proc:
+                    code = str(proc.returncode)
+                else:
+                    try:
+                        code = open(run["rc"]).read().strip()
+                    except OSError:
+                        code = "?"
                 ok = code == "0"
                 status = "✔ Terminado (código 0)" if ok else f"✘ Terminado con código {code}"
                 color = "#2e7d32" if ok else "#c62828"
+                if run.get("stopped"):
+                    status, color = "■ Detenido", "#5b6775"
             self.set_output(f"$ {run['command']}\n{body}", status, color, keep_view=True)
         if done:
             self.run = None
+            self.stop_button.configure(state="disabled")
         else:
             run["id"] = self.root.after(300, self.poll_output)
 

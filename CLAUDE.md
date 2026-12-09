@@ -65,6 +65,12 @@ Preferencias del usuario: `~/.local/share/linux-command-center/preferences.json`
    terminal (sigue siendo un pty: sudo y colores funcionan) y escribe el código de salida en `<log>.rc`.
    `poll_output` lee el log cada 300 ms y `clean_output` quita cabecera/pie de `script`, códigos ANSI,
    `\r` y retrocesos. Los programas de `FULLSCREEN` no se capturan. Temporales en `self.tmpdir` (se borra al salir).
+   Casilla **Ver terminal** (`self.show_terminal`, guardada en prefs como `show_terminal`): desmarcada, la orden
+   se lanza directamente con `Popen(["script", "-qefc", ...])`, sin terminal y con stdin vacío. El fin se
+   detecta con `proc.poll()` en vez del `.rc`. Si hay `sudo`, se define una función `sudo() { command sudo -A ...; }`
+   y `SUDO_ASKPASS` apunta a un ayudante zenity escrito en `self.tmpdir`; sin zenity se usa el terminal.
+   **■ Detener** usa `terminate_tree()`: los hijos de `script` están en otra sesión y no reciben la señal del
+   padre, así que se mandan a todos los descendientes (leídos de `/proc`) y, al cabo de 1 s, SIGKILL.
    El panel derecho está dentro de un Canvas desplazable; `fit_panel()` le da como mínimo todo el alto visible,
    y el espacio que sobra se lo queda «Resultado», que es el único widget con `expand=True`. Llamar a
    `fit_panel()` si cambia la altura del contenido (lo hace `show_preview`).

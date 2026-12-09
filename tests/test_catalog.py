@@ -114,6 +114,30 @@ class CleanOutputTest(unittest.TestCase):
         self.assertEqual(lcc.clean_output(raw), "dir\n100%\nac")
 
 
+class ProcessTreeTest(unittest.TestCase):
+    def test_terminate_tree_kills_script_children(self):
+        import shutil, subprocess, tempfile, time
+        if not shutil.which("script"):
+            self.skipTest("falta script")
+        with tempfile.TemporaryDirectory() as d:
+            proc = subprocess.Popen(["script", "-qefc", "sleep 30", f"{d}/log"],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, start_new_session=True)
+            time.sleep(0.5)
+            kids = lcc.descendants(proc.pid)
+            self.assertTrue(kids)
+            lcc.terminate_tree(proc)
+            try:
+                proc.wait(1.5)
+            except subprocess.TimeoutExpired:
+                import signal
+                lcc.terminate_tree(proc, signal.SIGKILL)
+                proc.wait(2)
+            for pid in kids:
+                self.assertFalse(Path(f"/proc/{pid}").exists() and
+                                 "Z" not in Path(f"/proc/{pid}/stat").read_text().split()[2])
+
+
 class ParsersTest(unittest.TestCase):
     def test_parse_ports(self):
         self.assertEqual(sorted(lcc.parse_ports("22,80-82")), [22, 80, 81, 82])
