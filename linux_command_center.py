@@ -2488,7 +2488,8 @@ read -r _
         for key, fg in AI_RISK_FG.items():
             t.tag_configure(key, foreground=fg, font=self.F("Sans", 9, "bold"))
         tk.Label(win, text="La IA puede equivocarse: revisa siempre el comando. "
-                 "Nada se ejecuta hasta que pulses ▶ Ejecutar y lo confirmes.",
+                 "Doble clic en «Usar este comando» lo ejecuta directamente "
+                 "(si puede modificar algo, pide confirmación).",
                  font=self.F("Sans", 8), fg="#8b3b20", bg="#f2f4f7").pack(pady=(0, 6))
         win.protocol("WM_DELETE_WINDOW", self.close_ai)
         self.ai_entry.focus_set()
@@ -2593,9 +2594,12 @@ read -r _
             t.insert("end", (item.get("explicacion") or "").strip() + "\n")
             if cmd:
                 bar = tk.Frame(t, bg="white")
-                ttk.Button(bar, text="▶ Usar este comando", style="Run.TButton",
-                           command=lambda: self.use_ai_command(question, cmd, item, risk)
-                           ).pack(side="left")
+                use = ttk.Button(bar, text="▶ Usar este comando", style="Run.TButton",
+                                 command=lambda: self.use_ai_command(question, cmd, item, risk))
+                use.pack(side="left")
+                # Doble clic: además de usarlo, lo ejecuta (con la misma política
+                # de confirmación que el botón ▶ Ejecutar).
+                use.bind("<Double-Button-1>", lambda e: self.run_ai_command(question, cmd, item, risk))
                 ttk.Button(bar, text="Copiar", command=lambda: self.ai_copy(cmd)
                            ).pack(side="left", padx=6)
                 t.window_create("end", window=bar)
@@ -2636,6 +2640,11 @@ read -r _
         self.show_item(sug)
         self.root.lift()
         self.exec_button.focus_set()
+
+    def run_ai_command(self, question, cmd, item, risk):
+        self.use_ai_command(question, cmd, item, risk)
+        self.execute_in_terminal()
+        return "break"
 
     def open_from_ai(self, item):
         self.search.set("")
